@@ -1,0 +1,16 @@
+# Copy to cameras.local.yaml for this machine (local file is not committed).
+# Prefer /dev/v4l/by-id/...-video-index0 paths on the Pi; numeric IDs can change.
+cameras:
+  # Assign the BOTTOM camera here. Only this station populates diameter feedback.
+  - id: downstream
+    label: Bottom camera (diameter feedback)
+    source: 0
+    enabled: true
+    position_mm: null
+    calibration_key: diameter_coefficient
+  - id: extruder_exit
+    label: Extruder exit
+    source: 1
+    enabled: true
+    position_mm: null
+    calibration_key: extruder_exit_diameter_coefficient

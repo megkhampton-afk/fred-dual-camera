@@ -1,16 +1,17 @@
 """Main file to run the FrED device"""
 import threading
 import time
-import RPi.GPIO as GPIO
+import argparse
 from database import Database
 from user_interface import UserInterface
-from fan import Fan
-from spooler import Spooler
-from extruder import Extruder
 
-def hardware_control(gui: UserInterface) -> None:
+def hardware_control(gui: UserInterface, stop_event: threading.Event) -> None:
     """Thread to handle hardware control"""
-    time.sleep(1)
+    import RPi.GPIO as GPIO
+    from fan import Fan
+    from spooler import Spooler
+    from extruder import Extruder
+    fan = spooler = extruder = None
     GPIO.setmode(GPIO.BCM)
     GPIO.setwarnings(False)
     try:
@@ -22,13 +23,16 @@ def hardware_control(gui: UserInterface) -> None:
         spooler.start(1000, 0)
     except Exception as e:
         print(f"Error in hardware control: {e}")
-        gui.show_message("Error while starting the device",
-                         "Please restart the program.")
+        gui.show_message("Error while starting the device", str(e))
+        for device in (fan, spooler, extruder):
+            if device is not None:
+                device.stop()
+        GPIO.cleanup()
+        return
 
-    init_time = time.time()
-    while True:
+    while not stop_event.is_set():
         try:
-            current_time = time.time() - init_time
+            current_time = Database.elapsed()
             Database.time_readings.append(current_time)
 
             if gui.start_motor_calibration:
@@ -50,14 +54,11 @@ def hardware_control(gui: UserInterface) -> None:
                 extruder.temperature_control_loop(current_time)
                 extruder.stepper_control_loop(current_time)
 
-            # Camera Feedback PLOT OPEN LOOP
-            if gui.camera_feedback_enabled:
-                gui.fiber_camera.camera_feedback(current_time)
                    
             # Fan controls is always on     
             fan.control_loop(current_time)
 
-            time.sleep(0.05)
+            stop_event.wait(0.05)
         except Exception as e:
             print(f"Error in hardware control loop: {e}")
             gui.show_message("Error in hardware control loop",
@@ -65,23 +66,33 @@ def hardware_control(gui: UserInterface) -> None:
             fan.stop()
             spooler.stop()
             extruder.stop()
+            break
+
+    for device in (fan, spooler, extruder):
+        device.stop()
+    GPIO.cleanup()
 
 if __name__ == "__main__":
-    print("Starting FrED Device...")
+    parser = argparse.ArgumentParser(description='FrED dual-camera dashboard')
+    parser.add_argument('--cameras-only', action='store_true',
+                        help='Run dashboard/cameras without initializing motors, heater, or GPIO')
+    args = parser.parse_args()
+    print('Starting FrED Device...')
     ui = UserInterface()
-    time.sleep(2)
-
-    hardware_thread = threading.Thread(target=hardware_control, args=(ui,))
-    hardware_thread.start()
-    threading.Lock()
-
-    # Start GUI (blocking)
+    stop_event = threading.Event()
+    hardware_thread = None
+    if not args.cameras_only:
+        hardware_thread = threading.Thread(target=hardware_control, args=(ui, stop_event))
+        hardware_thread.start()
+    else:
+        ui.window.setWindowTitle('MIT FrED — cameras only (hardware controls inactive)')
+    ui.app.aboutToQuit.connect(stop_event.set)
     try:
         ui.start_gui()
     except KeyboardInterrupt:
-        print("GUI stopped.")
-
-    # Cleanup
-    hardware_thread.join()
-    print("FrED Device Closed.")
-
+        ui.stop_cameras()
+    finally:
+        stop_event.set()
+        if hardware_thread is not None:
+            hardware_thread.join()
+    print('FrED Device Closed.')

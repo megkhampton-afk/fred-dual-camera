@@ -1,19 +1,33 @@
 from typing import Tuple
-from PyQt5.QtWidgets import QApplication, QWidget, QGridLayout, QLabel, QDoubleSpinBox, QSlider, QPushButton, QMessageBox, QLineEdit, QCheckBox, QVBoxLayout, QHBoxLayout
-from PyQt5.QtCore import QTimer, Qt
-from PyQt5.QtGui import QPixmap, QImage
+from PyQt5.QtWidgets import QApplication, QWidget, QGridLayout, QLabel, QDoubleSpinBox, QSlider, QPushButton, QMessageBox, QLineEdit, QCheckBox, QVBoxLayout, QHBoxLayout, QTabWidget, QScrollArea
+from PyQt5.QtCore import QTimer, Qt, pyqtSignal, QObject
+from PyQt5.QtGui import QPixmap, QImage, QFont
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
 from database import Database
 from fiber_camera import FiberCamera
+from camera_config import load_cameras
+
+
+class MessageBridge(QObject):
+    message = pyqtSignal(str, str)
+
 
 class UserInterface():
     """"Graphical User Interface Class"""
     def __init__(self) -> None:
         self.app = QApplication([])
-        self.window = QWidget()
+        self.app.setFont(QFont('Arial', 9))
+        self.window = QScrollArea()
+        self.window.setWidgetResizable(True)
+        self.content = QWidget()
+        self.window.setWidget(self.content)
+        self.messages = MessageBridge()
+        self.messages.message.connect(lambda title, message: QMessageBox.information(self.window, title, message))
         self.layout = QGridLayout()
+        for column, stretch in [(0, 4), (6, 2), (8, 4), (9, 2)]:
+            self.layout.setColumnStretch(column, stretch)
 
         self.motor_plot, self.temperature_plot, self.diameter_plot = self.add_plots()
         self.target_diameter = self.add_diameter_controls()
@@ -35,144 +49,88 @@ class UserInterface():
         self.break_level2_enabled = False
         self.break_level3_enabled = False
 
-        self.fiber_camera = FiberCamera(self.target_diameter, self)
-
-        if self.fiber_camera.diameter_coefficient == -1:
-            self.show_message("Camera calibration data not found",
-                              "Please calibrate the camera.")
-            self.fiber_camera.diameter_coefficient = 0.00782324
-
-        # --- 图像标题和图像布局 ---
-        self.raw_image_title = QLabel("Raw Image")
-        self.raw_image_title.setStyleSheet("font-size: 16px; font-weight: bold;")
-        self.raw_image_title.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        self.layout.addWidget(self.raw_image_title, 1, 8)
-        self.layout.addWidget(self.fiber_camera.raw_image, 2, 8, 6, 1)
-        self.processed_image_title = QLabel("Process Image")
-        self.processed_image_title.setStyleSheet("font-size: 16px; font-weight: bold;")
-        self.processed_image_title.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        self.layout.addWidget(self.processed_image_title, 8, 8)
-        self.layout.addWidget(self.fiber_camera.processed_image, 9, 8, 6, 1)
-
-        # --- 滤波器复选框和滑块，放在处理图下方 ---
-        filter_row_start = 15  # 处理图最后一行是14
-        filter_col = 8
-
-        self.erode_checkbox = QCheckBox("Enable Erode Filter")
-        self.erode_checkbox.setChecked(True)
-        self.erode_checkbox.stateChanged.connect(self.toggle_erode_filter)
-        self.layout.addWidget(self.erode_checkbox, filter_row_start, filter_col, 1, 2)
-
-        self.dilate_checkbox = QCheckBox("Enable Dilate Filter")
-        self.dilate_checkbox.setChecked(True)
-        self.dilate_checkbox.stateChanged.connect(self.toggle_dilate_filter)
-        self.layout.addWidget(self.dilate_checkbox, filter_row_start + 1, filter_col, 1, 2)
-
-        self.gaussian_checkbox = QCheckBox("Enable Gaussian Blur")
-        self.gaussian_checkbox.setChecked(True)
-        self.gaussian_checkbox.stateChanged.connect(self.toggle_gaussian_filter)
-        self.layout.addWidget(self.gaussian_checkbox, filter_row_start + 2, filter_col, 1, 2)
-
-        self.binary_checkbox = QCheckBox("Enable Binary Threshold")
-        self.binary_checkbox.setChecked(True)
-        self.binary_checkbox.stateChanged.connect(self.toggle_binary_filter)
-        self.layout.addWidget(self.binary_checkbox, filter_row_start + 3, filter_col, 1, 2)
-
-        # --- Canny Lower/Upper/Hough Threshold合并到一列 ---
-        self.canny_lower_slider = QSlider(Qt.Horizontal)
-        self.canny_lower_slider.setRange(0, 150)
-        self.canny_lower_slider.setSingleStep(5)
-        self.canny_lower_slider.setTickInterval(5)
-        self.canny_lower_slider.setValue(100)
-        self.canny_lower_slider.valueChanged.connect(self.update_canny_lower)
-        self.canny_lower_value_label = QLabel(str(self.canny_lower_slider.value()))
-
-        self.canny_upper_slider = QSlider(Qt.Horizontal)
-        self.canny_upper_slider.setRange(150, 500)
-        self.canny_upper_slider.setSingleStep(5)
-        self.canny_upper_slider.setTickInterval(5)
-        self.canny_upper_slider.setValue(250)
-        self.canny_upper_slider.valueChanged.connect(self.update_canny_upper)
-        self.canny_upper_value_label = QLabel(str(self.canny_upper_slider.value()))
-
-        self.hough_threshold_slider = QSlider(Qt.Horizontal)
-        self.hough_threshold_slider.setRange(5, 500)
-        self.hough_threshold_slider.setSingleStep(5)
-        self.hough_threshold_slider.setTickInterval(5)
-        self.hough_threshold_slider.setValue(30)
-        self.hough_threshold_slider.valueChanged.connect(self.update_hough_threshold)
-        self.hough_threshold_value_label = QLabel(str(self.hough_threshold_slider.value()))
-
-        canny_hough_widget = QWidget()
-        canny_hough_vbox = QVBoxLayout()
-
-        # Canny Lower
-        canny_lower_row = QWidget()
-        canny_lower_layout = QHBoxLayout()
-        canny_lower_layout.addWidget(QLabel("Canny Lower"))
-        canny_lower_layout.addWidget(self.canny_lower_slider)
-        canny_lower_layout.addWidget(self.canny_lower_value_label)
-        canny_lower_row.setLayout(canny_lower_layout)
-        canny_hough_vbox.addWidget(canny_lower_row)
-
-        # Canny Upper
-        canny_upper_row = QWidget()
-        canny_upper_layout = QHBoxLayout()
-        canny_upper_layout.addWidget(QLabel("Canny Upper"))
-        canny_upper_layout.addWidget(self.canny_upper_slider)
-        canny_upper_layout.addWidget(self.canny_upper_value_label)
-        canny_upper_row.setLayout(canny_upper_layout)
-        canny_hough_vbox.addWidget(canny_upper_row)
-
-        # Hough Threshold
-        hough_row = QWidget()
-        hough_layout = QHBoxLayout()
-        hough_layout.addWidget(QLabel("Hough Threshold"))
-        hough_layout.addWidget(self.hough_threshold_slider)
-        hough_layout.addWidget(self.hough_threshold_value_label)
-        hough_row.setLayout(hough_layout)
-        canny_hough_vbox.addWidget(hough_row)
-
-        canny_hough_widget.setLayout(canny_hough_vbox)
-        self.layout.addWidget(canny_hough_widget, filter_row_start + 4, filter_col, 3, 2)
-
-        # --- 文件名输入框 ---
-        self.csv_filename = QLineEdit()
-        self.csv_filename.setText("Enter a file name")
-        self.layout.addWidget(self.csv_filename, filter_row_start + 9, filter_col, 1, 4)
+        self.cameras = [FiberCamera(self.target_diameter, self, config) for config in load_cameras()]
+        self.fiber_camera, self.extruder_camera = self.cameras
+        self.camera_tabs = QTabWidget()
+        for camera in self.cameras:
+            self.camera_tabs.addTab(self.make_camera_panel(camera), camera.config['label'])
+        self.layout.addWidget(self.camera_tabs, 1, 8, 22, 1)
+        self.camera_summary = QLabel('Both cameras: waiting for frames')
+        self.camera_summary.setWordWrap(True)
+        self.layout.addWidget(self.camera_summary, 23, 8)
+        self.csv_filename = QLineEdit('fred_run')
+        self.layout.addWidget(self.csv_filename, 25, 8)
+        self.layout.addWidget(QLabel('Export name (hardware + camera CSV files)'), 24, 8)
 
         self.add_buttons()
 
-        self.window.setLayout(self.layout)
+        self.content.setLayout(self.layout)
         self.window.setWindowTitle("MIT FrED")
         self.window.setGeometry(100, 100, 1600, 1000)
-        self.window.setFixedSize(1600, 1000)
+        self.content.setMinimumSize(1450, 950)
         self.window.setAutoFillBackground(True)
 
-    # --- 滤波器和滑块的槽函数 ---
-    def toggle_erode_filter(self, state):
-        self.fiber_camera.erode_enabled = bool(state)
+    def make_camera_panel(self, camera):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setSpacing(4)
+        layout.addWidget(camera.status_label)
+        layout.addWidget(QLabel('Raw image (detected edges overlaid)'))
+        layout.addWidget(camera.raw_image)
+        layout.addWidget(QLabel('Processed image'))
+        layout.addWidget(camera.processed_image)
+        for label, attribute in [('Erode', 'erode_enabled'), ('Dilate', 'dilate_enabled'),
+                                 ('Gaussian blur', 'gaussian_enabled'), ('Binary threshold', 'binary_enabled'),
+                                 ('Use binary for edges', 'use_binary_for_edges')]:
+            checkbox = QCheckBox(label)
+            checkbox.setChecked(getattr(camera, attribute))
+            checkbox.toggled.connect(lambda checked, c=camera, a=attribute: setattr(c, a, checked))
+            layout.addWidget(checkbox)
+        for label, attribute, low, high in [('Canny lower', 'canny_lower', 0, 150),
+                                           ('Canny upper', 'canny_upper', 150, 500),
+                                           ('Hough threshold', 'hough_threshold', 5, 500)]:
+            row = QHBoxLayout()
+            slider = QSlider(Qt.Horizontal)
+            slider.setRange(low, high)
+            slider.setValue(getattr(camera, attribute))
+            value = QLabel(str(slider.value()))
+            slider.valueChanged.connect(lambda v, c=camera, a=attribute, l=value: (setattr(c, a, v), l.setText(str(v))))
+            row.addWidget(QLabel(label))
+            row.addWidget(slider)
+            row.addWidget(value)
+            layout.addLayout(row)
+        row = QHBoxLayout()
+        reference = QDoubleSpinBox()
+        reference.setRange(0.001, 100)
+        reference.setDecimals(3)
+        reference.setValue(0.94)
+        row.addWidget(QLabel('Reference wire (mm)'))
+        row.addWidget(reference)
+        layout.addLayout(row)
+        calibrate = QPushButton('Calibrate this camera')
+        calibrate.clicked.connect(lambda checked=False, c=camera, r=reference: c.calibrate(r.value()))
+        layout.addWidget(calibrate)
+        if camera.camera_id == 'extruder_exit':
+            camera.plot = self.Plot('Extruder exit width', 'Width (mm)')
+            camera.plot.setpoint_line.set_visible(False)
+            camera.plot.setpoint_line.set_label('_nolegend_')
+            camera.plot.axes.legend()
+            camera.plot.setMinimumHeight(220)
+            layout.addWidget(camera.plot)
+        else:
+            layout.addWidget(QLabel('Bottom camera: diameter feedback source. History is shown on the left.'))
+        return panel
 
-    def toggle_dilate_filter(self, state):
-        self.fiber_camera.dilate_enabled = bool(state)
+    def update_cameras(self):
+        for camera in self.cameras:
+            camera.camera_loop()
+        self.camera_summary.setText('\n'.join(
+            f"{camera.config['label']}: {camera.status_label.text()}" for camera in self.cameras))
 
-    def toggle_gaussian_filter(self, state):
-        self.fiber_camera.gaussian_enabled = bool(state)
-
-    def toggle_binary_filter(self, state):
-        self.fiber_camera.binary_enabled = bool(state)
-
-    def update_canny_lower(self, value):
-        self.canny_lower_value_label.setText(str(value))
-        self.fiber_camera.canny_lower = value
-
-    def update_canny_upper(self, value):
-        self.canny_upper_value_label.setText(str(value))
-        self.fiber_camera.canny_upper = value
-
-    def update_hough_threshold(self, value):
-        self.hough_threshold_value_label.setText(str(value))
-        self.fiber_camera.hough_threshold = value
+    def stop_cameras(self):
+        self.camera_timer.stop()
+        for camera in self.cameras:
+            camera.stop()
 
     def add_plots(self):
         font_style = "font-size: 16px; font-weight: bold;"
@@ -180,9 +138,9 @@ class UserInterface():
         binary_checkbox.setStyleSheet(font_style)
         motor_plot = self.Plot("DC Spooling Motor", "Speed (RPM)")
         temperature_plot = self.Plot("Temperature", "Temperature (C)")
-        diameter_plot = self.Plot("Diameter", "Diameter (mm)")
+        diameter_plot = self.Plot("Bottom camera diameter", "Diameter (mm)")
 
-        self.layout.addWidget(binary_checkbox, 10, 1)
+        diameter_plot.setMinimumWidth(400)
         self.layout.addWidget(diameter_plot, 2, 0, 8, 4)
         self.layout.addWidget(motor_plot, 11, 0, 8, 4)
         self.layout.addWidget(temperature_plot, 19, 0, 8, 4)
@@ -369,9 +327,6 @@ class UserInterface():
         start_device.setStyleSheet(font_style)
         start_device.clicked.connect(self.set_start_device)
 
-        calibrate_camera = QPushButton("Calibrate camera")
-        calibrate_camera.setStyleSheet(font_style)
-        calibrate_camera.clicked.connect(self.set_calibrate_camera)
 
         download_csv = QPushButton("Download CSV File")
         download_csv.setStyleSheet(font_style)
@@ -385,14 +340,13 @@ class UserInterface():
         dc_motor_open_loop.setStyleSheet(font_style)
         dc_motor_open_loop.clicked.connect(self.set_dc_motor_open_loop)
 
-        camera_feedback = QPushButton("Start Camera Feed")
+        camera_feedback = QPushButton("Start / stop camera recording")
         camera_feedback.setStyleSheet(font_style)
         camera_feedback.clicked.connect(self.set_camera_feedback)
 
         self.layout.addWidget(camera_feedback, 9, 9)
         self.layout.addWidget(motor_close_loop, 2, 6)
         self.layout.addWidget(start_device, 13, 6)
-        self.layout.addWidget(calibrate_camera, 1, 2)
         self.layout.addWidget(download_csv, 24, 6)
         self.layout.addWidget(heater_open_loop, 2, 9)
         self.layout.addWidget(dc_motor_open_loop, 6, 9)
@@ -453,6 +407,8 @@ class UserInterface():
 
     def set_camera_feedback(self) -> None:
         self.camera_feedback_enabled = not self.camera_feedback_enabled
+        for camera in self.cameras:
+            camera.previous_time = None
         if self.camera_feedback_enabled:
             QMessageBox.information(self.app.activeWindow(), 
                 "Camera Feedback", "Camera feedback started.")
@@ -471,25 +427,21 @@ class UserInterface():
             "Device is starting.")
         self.device_started = True
 
-    def set_calibrate_camera(self) -> None:
-        QMessageBox.information(self.app.activeWindow(), "Camera Calibration",
-                                "Camera is calibrating.")
-        self.fiber_camera.calibrate()
-        QMessageBox.information(self.app.activeWindow(),
-                                "Calibration", "Camera calibration completed. "
-                                "Please restart the program.")
-
     def set_download_csv(self) -> None:
-        QMessageBox.information(self.app.activeWindow(), "Download CSV",
-                                "Downloading CSV file.")
-        Database.generate_csv(self.csv_filename.text())
+        try:
+            Database.generate_csv(self.csv_filename.text().strip() or 'fred_run')
+        except OSError as error:
+            self.show_message('Export failed', str(error))
+            return
+        self.show_message('Export complete', 'Saved hardware CSV and companion _cameras.csv with both stations.')
 
     def show_message(self, title: str, message: str) -> None:
-        QMessageBox.information(self.app.activeWindow(), title, message)
+        self.messages.message.emit(title, message)
 
     class Plot(FigureCanvas):
+        requested_update = pyqtSignal(float, float, float)
         def __init__(self, title: str, y_label: str) -> None:
-            self.figure = Figure()
+            self.figure = Figure(figsize=(4, 2.4), tight_layout=True)
             self.axes = self.figure.add_subplot(111)
             super(UserInterface.Plot, self).__init__(self.figure)
             self.axes.set_title(title)
@@ -502,21 +454,29 @@ class UserInterface():
             self.x_data = []
             self.y_data = []
             self.setpoint_data = []
+            self.requested_update.connect(self._update_plot)
         def update_plot(self, x: float, y: float, setpoint: float) -> None:
+            self.requested_update.emit(x, y, setpoint)
+
+        def _update_plot(self, x: float, y: float, setpoint: float) -> None:
             self.x_data.append(x)
             self.y_data.append(y)
             self.setpoint_data.append(setpoint)
+            self.x_data = self.x_data[-600:]
+            self.y_data = self.y_data[-600:]
+            self.setpoint_data = self.setpoint_data[-600:]
             self.progress_line.set_label(f"{self.axes.get_title()}: {y:.2f}")
             self.axes.legend()
             self.progress_line.set_data(self.x_data, self.y_data)
             self.setpoint_line.set_data(self.x_data, self.setpoint_data)
             self.axes.relim()
             self.axes.autoscale_view()
-            self.draw()
+            self.draw_idle()
 
     def start_gui(self) -> None:
-        timer = QTimer()
-        timer.timeout.connect(self.fiber_camera.camera_loop)
-        timer.start(200)
+        self.camera_timer = QTimer()
+        self.camera_timer.timeout.connect(self.update_cameras)
+        self.camera_timer.start(200)
+        self.app.aboutToQuit.connect(self.stop_cameras)
         self.window.show()
         self.app.exec_()

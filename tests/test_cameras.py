@@ -1,0 +1,162 @@
+"""Regression tests with synthetic images and camera I/O doubles; no GPIO required."""
+import csv
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import numpy as np
+from PyQt5.QtWidgets import QApplication, QDoubleSpinBox
+from database import Database
+from fiber_camera import FiberCamera, CameraReader
+from camera_config import load_cameras
+
+APP = QApplication.instance() or QApplication([])
+
+
+def frame(width=100):
+    image = np.full((480, 640, 3), 255, dtype=np.uint8)
+    image[:, 250:250 + width] = 0
+    return image
+
+
+class CameraTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root_patch = patch.object(Database, 'root', Path(self.directory.name))
+        self.root_patch.start()
+        (Database.root / 'calibration.yaml').write_text('diameter_coefficient: 0.01\n')
+        Database.camera_samples = []
+        Database.diameter_readings = []
+        Database.diameter_delta_time = []
+        Database.diameter_setpoint = []
+        Database.camera_timestamps = []
+        self.gui = SimpleNamespace(camera_feedback_enabled=True, diameter_plot=None)
+        self.target = QDoubleSpinBox()
+        self.target.setValue(0.35)
+        self.cameras = [FiberCamera(self.target, self.gui, c, start_reader=False) for c in load_cameras()]
+
+    def tearDown(self):
+        for camera in self.cameras:
+            camera.stop()
+        self.root_patch.stop()
+        self.directory.cleanup()
+
+    def deliver(self, camera, image, timestamp=1):
+        camera.reader.latest = (timestamp, 1700000000 + timestamp, image)
+        camera.camera_loop()
+
+    def test_same_pipeline_separate_calibration_and_export(self):
+        downstream, extruder = self.cameras
+        extruder.diameter_coefficient = 0.02
+        for camera in self.cameras:
+            self.deliver(camera, frame())
+        first, second = Database.camera_samples
+        self.assertAlmostEqual(first['width_px'], 100, delta=2)
+        self.assertAlmostEqual(second['diameter_mm'], first['diameter_mm'] * 2)
+        self.assertEqual(len(Database.diameter_readings), 1)
+        self.assertEqual(first['timestamp_s'], second['timestamp_s'])
+        path = Path(self.directory.name) / 'trial'
+        Database.generate_csv(str(path))
+        with open(str(path) + '_cameras.csv', newline='') as file:
+            rows = list(csv.DictReader(file))
+        self.assertEqual([r['camera_id'] for r in rows], ['downstream', 'extruder_exit'])
+        self.assertEqual(rows[1]['target_diameter_mm'], '')
+        self.assertTrue(rows[0]['run_id'])
+        self.assertTrue(Path(str(path) + '.csv').exists())
+
+    def test_uncalibrated_and_missing_edges_are_not_zero_diameters(self):
+        self.deliver(self.cameras[1], frame())
+        self.deliver(self.cameras[0], np.full((480, 640, 3), 255, dtype=np.uint8))
+        self.deliver(self.cameras[1], None, 2)
+        self.assertEqual([r['status'] for r in Database.camera_samples],
+                         ['uncalibrated', 'no_edges', 'camera_unavailable'])
+        self.assertTrue(all(r['diameter_mm'] is None for r in Database.camera_samples))
+        self.assertEqual(Database.diameter_readings, [])
+
+    def test_failure_of_second_camera_does_not_stop_first(self):
+        self.deliver(self.cameras[1], None)
+        self.deliver(self.cameras[0], frame())
+        self.assertEqual(Database.camera_samples[-1]['status'], 'ok')
+
+    def test_calibration_independent_persisted_and_no_bad_overwrite(self):
+        camera = self.cameras[1]
+        camera.calibrate(0.94)
+        for _ in range(50):
+            camera.collect_calibration(100)
+        self.assertAlmostEqual(camera.diameter_coefficient, 0.0094)
+        self.assertAlmostEqual(Database.get_calibration_data(camera.config['calibration_key']), 0.0094)
+        self.assertEqual(Database.get_calibration_data('diameter_coefficient'), 0.01)
+        camera.calibrate()
+        for _ in range(50):
+            camera.collect_calibration(None)
+        self.assertAlmostEqual(camera.diameter_coefficient, 0.0094)
+        self.assertIn('failed', camera.status_label.text())
+
+    def test_recording_gate_and_single_consumption(self):
+        self.gui.camera_feedback_enabled = False
+        self.deliver(self.cameras[0], frame())
+        self.assertEqual(Database.camera_samples, [])
+        self.gui.camera_feedback_enabled = True
+        self.deliver(self.cameras[0], frame(), 4)
+        self.cameras[0].camera_loop()
+        self.assertEqual(len(Database.camera_samples), 1)
+        self.assertIsNone(Database.camera_samples[0]['dt_s'])
+
+    def test_threshold_controls_reach_opencv(self):
+        camera = self.cameras[0]
+        camera.canny_lower, camera.canny_upper, camera.hough_threshold = 15, 300, 55
+        with patch('fiber_camera.cv2.Canny', wraps=__import__('cv2').Canny) as canny, \
+             patch('fiber_camera.cv2.HoughLinesP', return_value=None) as hough:
+            camera.process_frame(frame())
+        self.assertEqual(canny.call_args.args[1:3], (15, 300))
+        self.assertEqual(hough.call_args.args[3], 55)
+
+    def test_capture_owned_and_released_by_reader_thread(self):
+        owners = []
+        released = threading.Event()
+        class Capture:
+            def __init__(self, source):
+                owners.append(threading.get_ident())
+            def set(self, *args):
+                pass
+            def read(self):
+                owners.append(threading.get_ident())
+                return True, frame()
+            def release(self):
+                owners.append(threading.get_ident())
+                released.set()
+        with patch('fiber_camera.cv2.VideoCapture', Capture):
+            reader = CameraReader(0)
+            reader.start()
+            deadline = time.monotonic() + 3
+            while reader.latest is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            reader.stop()
+        self.assertTrue(released.is_set())
+        self.assertEqual(len(set(owners)), 1)
+        self.assertNotEqual(owners[0], threading.get_ident())
+        self.assertFalse(reader.is_alive())
+
+
+class DashboardTests(unittest.TestCase):
+    def test_both_panels_and_station_specific_controls(self):
+        from user_interface import UserInterface
+        from PyQt5.QtWidgets import QCheckBox
+        with patch('user_interface.QApplication', return_value=APP), patch.object(CameraReader, 'start'):
+            ui = UserInterface()
+        self.assertEqual(ui.camera_tabs.count(), 2)
+        self.assertIsNotNone(ui.extruder_camera.plot)
+        checkbox = ui.camera_tabs.widget(1).findChildren(QCheckBox)[0]
+        checkbox.setChecked(False)
+        self.assertFalse(ui.extruder_camera.erode_enabled)
+        self.assertTrue(ui.fiber_camera.erode_enabled)
+        ui.window.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

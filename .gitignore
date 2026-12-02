@@ -164,3 +164,9 @@ cython_debug/
 # Raw data fiiles
 *.csv
 .github/copilot-instructions.md
+
+# Device-specific configuration and experiment output
+*.local.yaml
+*.local.tmp
+.DS_Store
+artifacts/

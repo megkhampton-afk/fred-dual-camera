@@ -1,0 +1,6 @@
+# Desktop/CI tests; GPIO and hardware drivers are deliberately unnecessary.
+numpy==2.2.4
+opencv-python==4.12.0.88
+PyQt5==5.15.11
+matplotlib==3.10.7
+PyYAML==6.0.2

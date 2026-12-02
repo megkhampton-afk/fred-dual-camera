@@ -1,193 +1,230 @@
-"""Module to process video from camera to obtain the fiber diameter and display it"""
+"""Two independent camera readers; all image processing and Qt updates use the GUI thread."""
+import math
+import threading
 import time
-import sys
 import cv2
 import numpy as np
-from typing import Tuple
-from PyQt5.QtWidgets import QWidget, QLabel, QDoubleSpinBox
+from PyQt5.QtWidgets import QWidget, QLabel
 from PyQt5.QtGui import QImage, QPixmap
-from PyQt5.QtCore import pyqtSignal
-
+from PyQt5.QtCore import Qt
 from database import Database
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from user_interface import UserInterface
+
+class CameraReader(threading.Thread):
+    """Own the capture in one thread; keep only the latest frame (no growing queue)."""
+    def __init__(self, source):
+        super().__init__(daemon=True, name=f'camera-{source}')
+        self.source = source
+        self.stopping = threading.Event()
+        self.lock = threading.Lock()
+        self.latest = None
+
+    def run(self):
+        capture = None
+        try:
+            while not self.stopping.is_set():
+                try:
+                    if capture is None:
+                        capture = cv2.VideoCapture(self.source)
+                        capture.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                        capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                    success, frame = capture.read()
+                except cv2.error:
+                    success, frame = False, None
+                packet = (Database.elapsed(), time.time(), frame if success else None)
+                with self.lock:
+                    self.latest = packet
+                if not success:
+                    if capture is not None:
+                        capture.release()
+                    capture = None
+                    self.stopping.wait(1.0)
+                else:
+                    self.stopping.wait(0.05)
+        finally:
+            if capture is not None:
+                capture.release()
+
+    def take(self):
+        with self.lock:
+            packet, self.latest = self.latest, None
+        return packet
+
+    def stop(self):
+        self.stopping.set()
+        if self.is_alive():
+            self.join(timeout=1.0)
+
 
 class FiberCamera(QWidget):
-    """Process video from camera to obtain the fiber diameter and display it"""
-    use_binary_for_edges = True
-
-    def __init__(self, target_diameter: QDoubleSpinBox, gui: 'UserInterface') -> None:
+    """Identical measurement pipeline for each station; coefficients never shared."""
+    def __init__(self, target_diameter, gui, config, start_reader=True):
         super().__init__()
-        self.raw_image = QLabel()
-        self.canny_image = QLabel()
-        self.processed_image = QLabel()
         self.target_diameter = target_diameter
-        self.capture = cv2.VideoCapture(0)
         self.gui = gui
-        self.diameter_coefficient = Database.get_calibration_data("diameter_coefficient")
-        self.previous_time = 0.0
+        self.config = config
+        self.camera_id = config['id']
+        self.raw_image = QLabel('Waiting for camera')
+        self.canny_image = QLabel()
+        self.processed_image = QLabel('Waiting for camera')
+        self.status_label = QLabel('Waiting for camera' if config.get('enabled', True) else 'Disabled')
+        self.status_label.setWordWrap(True)
+        self.diameter_coefficient = Database.get_calibration_data(config['calibration_key'])
+        self.previous_time = None
+        self.last_received = time.monotonic()
+        self.erode_enabled = self.dilate_enabled = True
+        self.gaussian_enabled = self.binary_enabled = True
+        self.use_binary_for_edges = True
+        self.canny_lower, self.canny_upper, self.hough_threshold = 100, 250, 30
+        self.calibration = None
+        self.plot = None
+        self.reader = CameraReader(config['source'])
+        if start_reader and config.get('enabled', True):
+            self.reader.start()
 
-        # Live filter toggles (default: enabled)
-        self.erode_enabled = True
-        self.dilate_enabled = True
-        self.gaussian_enabled = True
-        self.binary_enabled = True
-
-    def camera_loop(self) -> None:
-        """Loop to capture and process frames from the camera"""
-        current_time = time.time()
-        success, frame = self.capture.read()
-        assert success, "Failed to capture frame"
-
-        frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        height, _, _ = frame.shape
-        frame = frame[height // 4:3 * height // 4, :]
-        edges, binary_frame = self.get_edges(frame)
-        detected_lines = cv2.HoughLinesP(edges, 1, np.pi / 180, 30,
-                                         minLineLength=30, maxLineGap=100)
-        fiber_diameter = self.get_fiber_diameter(detected_lines)
-        frame = self.plot_lines(frame, detected_lines)
-
-        # Database.camera_timestamps.append(current_time)
-        # Database.diameter_readings.append(fiber_diameter)
-        # Database.diameter_setpoint.append(self.target_diameter.value())
-        # Database.diameter_delta_time.append(current_time - self.previous_time)
-        
-        self.previous_time = current_time
-
-        # Display the frame with lines
-        image_for_gui = QImage(frame, frame.shape[1], frame.shape[0], QImage.Format_RGB888)
-        self.raw_image.setPixmap(QPixmap(image_for_gui))
-
-        # Display Canny
-        image_for_gui = QImage(edges, edges.shape[1], edges.shape[0], QImage.Format_Grayscale8)
-        self.canny_image.setPixmap(QPixmap(image_for_gui))
-
-        # Binary Image
-        image_for_gui = QImage(binary_frame, binary_frame.shape[1], binary_frame.shape[0], QImage.Format_Grayscale8)
-        self.processed_image.setPixmap(QPixmap(image_for_gui))
-
-    def get_edges(self, frame: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """Filter the frame to enhance the edges, with live toggling of filters"""
-        frame = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+    def get_edges(self, frame):
+        gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
         kernel = np.ones((5, 5), np.uint8)
         if self.erode_enabled:
-            frame = cv2.erode(frame, kernel, iterations=2)
+            gray = cv2.erode(gray, kernel, iterations=2)
         if self.dilate_enabled:
-            frame = cv2.dilate(frame, kernel, iterations=2)
+            gray = cv2.dilate(gray, kernel, iterations=2)
         if self.gaussian_enabled:
-            frame = cv2.GaussianBlur(frame, (5, 5), 0)
-        if self.binary_enabled:
-            _, binary_frame = cv2.threshold(frame, 100, 255, cv2.THRESH_BINARY)
-        else:
-            binary_frame = frame.copy()
-
-        if FiberCamera.use_binary_for_edges:
-            edges = cv2.Canny(binary_frame, 100, 250, apertureSize=3)
-        else:
-            edges = cv2.Canny(frame, 100, 250, apertureSize=3)
-        return edges, binary_frame
-
-    def get_fiber_diameter(self, lines):
-        """Get the fiber diameter from the edges detected in the image"""
-        leftmost_min = sys.maxsize
-        leftmost_max = 0
-        rightmost_min = sys.maxsize
-        rightmost_max = 0
-        if lines is None or len(lines) <= 1:
-            return 0
-        for line in lines:
-            x0, _, x1, _ = line[0]
-            leftmost_min = min(leftmost_min, x0, x1)
-            leftmost_max = max(leftmost_max, min(x0, x1))
-            rightmost_min = min(rightmost_min, max(x0, x1))
-            rightmost_max = max(rightmost_max, x0, x1)
-        return (((leftmost_max - leftmost_min) + (rightmost_max - rightmost_min)) / 2 * self.diameter_coefficient)
+            gray = cv2.GaussianBlur(gray, (5, 5), 0)
+        binary = cv2.threshold(gray, 100, 255, cv2.THRESH_BINARY)[1] if self.binary_enabled else gray.copy()
+        edges = cv2.Canny(binary if self.use_binary_for_edges else gray,
+                          self.canny_lower, self.canny_upper, apertureSize=3)
+        return edges, binary
 
     def get_fiber_diameter_in_pixels(self, lines):
-        """Get the fiber diameter in pixels from the detected lines"""
-        leftmost_min = sys.maxsize
-        leftmost_max = 0
-        rightmost_min = sys.maxsize
-        rightmost_max = 0
-        if lines is None or len(lines) <= 1:
-            return 0
-        for line in lines:
-            x0, _, x1, _ = line[0]
-            leftmost_min = min(leftmost_min, x0, x1)
-            leftmost_max = max(leftmost_max, min(x0, x1))
-            rightmost_min = min(rightmost_min, max(x0, x1))
-            rightmost_max = max(rightmost_max, x0, x1)
-        return (((leftmost_max - leftmost_min) + (rightmost_max - rightmost_min)) / 2)
+        """Preserve FrED's horizontal Hough-edge span estimator (vertical fiber)."""
+        if lines is None or len(lines) < 2:
+            return None
+        endpoints = np.asarray(lines).reshape(-1, 4)[:, [0, 2]]
+        width = ((endpoints.min(axis=1).max() - endpoints.min()) +
+                 (endpoints.max() - endpoints.max(axis=1).min())) / 2.0
+        return float(width) if width > 0 and math.isfinite(width) else None
 
-    def plot_lines(self, frame, lines):
-        """Plot the detected lines on the frame"""
+    def get_fiber_diameter(self, lines):
+        pixels = self.get_fiber_diameter_in_pixels(lines)
+        coefficient = self.diameter_coefficient
+        if pixels is None or not math.isfinite(coefficient) or coefficient <= 0:
+            return None
+        return pixels * coefficient
+
+    def process_frame(self, frame):
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        height = rgb.shape[0]
+        rgb = np.ascontiguousarray(rgb[height // 4:3 * height // 4, :])
+        edges, binary = self.get_edges(rgb)
+        lines = cv2.HoughLinesP(edges, 1, np.pi / 180, self.hough_threshold,
+                                minLineLength=30, maxLineGap=100)
+        pixels = self.get_fiber_diameter_in_pixels(lines)
         if lines is not None:
-            for line in lines:
-                x0, y0, x1, y1 = line[0]
-                cv2.line(frame, (x0, y0), (x1, y1), (255, 0, 0), 2)
-        return frame
+            for x0, y0, x1, y1 in lines.reshape(-1, 4):
+                cv2.line(rgb, (x0, y0), (x1, y1), (255, 0, 0), 2)
+        return pixels, rgb, edges, binary
 
-    def calibrate(self):
-        """Calibrate the camera"""
-        num_samples = 50
-        accumulated_diameter = 0
-        valid_samples = 0
+    @staticmethod
+    def show_image(label, frame, image_format):
+        image = QImage(frame.data, frame.shape[1], frame.shape[0], frame.strides[0], image_format).copy()
+        label.setPixmap(QPixmap.fromImage(image).scaled(380, 150, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
-        for _ in range(num_samples):
-            success, frame = self.capture.read()
-            assert success, "Failed to capture frame"
-            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            edges, _ = self.get_edges(frame)
-            detected_lines = cv2.HoughLinesP(edges, 1, np.pi / 180, 30,
-                                             minLineLength=30, maxLineGap=100)
-            fiber_diameter = self.get_fiber_diameter_in_pixels(detected_lines)
-            if fiber_diameter is not None:
-                accumulated_diameter += fiber_diameter
-                valid_samples += 1
-
-        if valid_samples > 0:
-            average_diameter = accumulated_diameter / valid_samples
+    def camera_loop(self):
+        if not self.config.get('enabled', True):
+            return
+        packet = self.reader.take()
+        if self.calibration is not None and time.monotonic() - self.calibration['started'] >= 15:
+            self.collect_calibration(None)
+        if packet is None:
+            if time.monotonic() - self.last_received > 2:
+                self.status_label.setText('No recent frame — check camera connection')
+                self.raw_image.setText('No recent frame')
+                self.processed_image.setText('No recent frame')
+            return
+        self.last_received = time.monotonic()
+        timestamp, unix_timestamp, frame = packet
+        pixels, diameter = None, None
+        status = 'camera_unavailable'
+        if frame is not None:
+            try:
+                pixels, rgb, edges, binary = self.process_frame(frame)
+                self.show_image(self.raw_image, rgb, QImage.Format_RGB888)
+                self.show_image(self.canny_image, edges, QImage.Format_Grayscale8)
+                self.show_image(self.processed_image, binary, QImage.Format_Grayscale8)
+                coefficient = self.diameter_coefficient
+                if pixels is None:
+                    status = 'no_edges'
+                elif not math.isfinite(coefficient) or coefficient <= 0:
+                    status = 'uncalibrated'
+                else:
+                    diameter, status = pixels * coefficient, 'ok'
+            except cv2.error:
+                status = 'processing_error'
         else:
-            average_diameter = 1  # Prevent division by zero
+            self.raw_image.setText('Camera unavailable — retrying')
+            self.processed_image.setText('No frame')
+        if self.calibration is not None:
+            self.collect_calibration(pixels)
+            # Calibration frames are not experimental observations.
+            return
+        text = f'{diameter:.3f} mm' if diameter is not None else status.replace('_', ' ')
+        if pixels is not None:
+            text += f' | {pixels:.1f} px'
+        self.status_label.setText(text)
+        if not self.gui.camera_feedback_enabled:
+            self.previous_time = None
+            return
+        dt = None if self.previous_time is None else timestamp - self.previous_time
+        self.previous_time = timestamp
+        Database.record_camera(self.config, timestamp, unix_timestamp, dt, pixels,
+                               diameter, self.diameter_coefficient, status,
+                               self.target_diameter.value(), self.processing_settings())
+        plot = self.gui.diameter_plot if self.camera_id == 'downstream' else self.plot
+        if plot is not None:
+            target = self.target_diameter.value() if self.camera_id == 'downstream' else float('nan')
+            plot.update_plot(timestamp, diameter if diameter is not None else float('nan'), target)
 
-        print(f"Average width of wire: {average_diameter} pixels")
-        self.diameter_coefficient = 0.94 / average_diameter
-        print(f"Diameter_coeff: {self.diameter_coefficient} ")
-        Database.update_calibration_data("diameter_coefficient", str(self.diameter_coefficient))
+    def processing_settings(self):
+        return {name: getattr(self, name) for name in (
+            'erode_enabled', 'dilate_enabled', 'gaussian_enabled', 'binary_enabled',
+            'use_binary_for_edges', 'canny_lower', 'canny_upper', 'hough_threshold')}
 
-    def camera_feedback(self, current_time: float) -> None:
-        """Provide feedback for the hardware control loop"""
+    def calibrate(self, reference_mm=0.94):
+        if not self.config.get('enabled', True):
+            self.status_label.setText('Enable this camera in cameras.local.yaml first')
+            return
+        if not math.isfinite(reference_mm) or reference_mm <= 0:
+            raise ValueError('Reference diameter must be positive and finite.')
+        self.calibration = {'reference': reference_mm, 'widths': [], 'attempts': 0,
+                            'started': time.monotonic()}
+        self.status_label.setText('Calibrating: keep the reference wire still')
+
+    def collect_calibration(self, pixels):
+        calibration = self.calibration
+        calibration['attempts'] += 1
+        if pixels is not None and pixels > 0:
+            calibration['widths'].append(pixels)
+        self.status_label.setText(f"Calibrating: {len(calibration['widths'])}/50 valid frames")
+        if calibration['attempts'] < 50 and time.monotonic() - calibration['started'] < 15:
+            return
+        self.calibration = None
+        if len(calibration['widths']) < 10:
+            self.status_label.setText('Calibration failed: insufficient edges; previous calibration retained')
+            return
+        coefficient = calibration['reference'] / float(np.mean(calibration['widths']))
         try:
-            success, frame = self.capture.read()
-            if not success:
-                return
+            Database.update_calibration_data(self.config['calibration_key'], str(coefficient))
+        except OSError as error:
+            self.status_label.setText(f'Calibration could not be saved: {error}')
+            return
+        self.diameter_coefficient = coefficient
+        self.status_label.setText(f'Calibration saved: {coefficient:.6g} mm/px')
 
-            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            height, _, _ = frame.shape
-            frame = frame[height // 4:3 * height // 4, :]
-
-            edges, binary_frame = self.get_edges(frame)
-            detected_lines = cv2.HoughLinesP(edges, 1, np.pi / 180, 30,
-                                             minLineLength=30, maxLineGap=100)
-
-            current_diameter = self.get_fiber_diameter(detected_lines)
-
-            # Update plot always, even with zero value
-            self.gui.diameter_plot.update_plot(current_time, current_diameter, self.target_diameter.value())
-
-            Database.camera_timestamps.append(current_time)
-            Database.diameter_delta_time.append(current_time - self.previous_time)
-            Database.diameter_readings.append(current_diameter)
-            Database.diameter_setpoint.append(self.target_diameter.value())
-            self.previous_time = current_time
-
-        except Exception as e:
-            print(f"Error in camera feedback: {e}")
+    def stop(self):
+        self.reader.stop()
 
     def closeEvent(self, event):
-        """Close the camera when the window is closed"""
-        self.capture.release()
+        self.stop()
         event.accept()

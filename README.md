@@ -1,138 +1,137 @@
-# $${\color{red}MIT}$$  $${\color{red}FrED}$$
-Code for the Fiber Extrusion Device's Raspberry Pi
-## Setup
-Open a terminal in the Raspberry Pi (`Ctrl + Alt + T`) and type:
-```bash
-git clone https://github.com/mit-fredfactory/fred-device.git
-cd fred-device
-```
-You will find multiple files in the folder, go to the [modules](#modules) section for an overview on each file.
+# FrED dual-camera data collection
 
-### Dependencies
-To make the FrED work, you need to install some libraries in the Raspberry Pi: (@TODO by Edu team)
+FrED Raspberry Pi dashboard with two independent measurement stations: the original
+**bottom (downstream)** camera and an **extruder exit** camera immediately after the extruder.
+Both use the same image-processing pipeline, with independent calibration and settings.
 
-### Collaborating
-If you wish to collaborate in making this code better first make sure to have a GitHub account, and set it up in the terminal:
-```bash
-git config --global user.name "your_username"
-git config --global user.email "your@email.address"
-```
+Based on the `fred-device-main` download supplied for this project, originally from
+[MIT FrED Factory](https://github.com/mit-fredfactory/fred-device). Original documentation
+is preserved in [README_UPSTREAM.md](README_UPSTREAM.md). The initial Git commit preserves
+the supplied source. No upstream license file was present in that download; this project
+does not assign a new license to the original code.
 
-The GitHub CLI package provides the most lightweight setup for GitHub in the Raspberry Pi, install it with the following commands by the [official guide](https://github.com/cli/cli/blob/trunk/docs/install_linux.md):
+## Open on the Raspberry Pi
+
+Run in a terminal on your Pi's desktop (the dashboard is a native PyQt application):
+
 ```bash
-(type -p wget >/dev/null || (sudo apt update && sudo apt-get install wget -y)) \
-	&& sudo mkdir -p -m 755 /etc/apt/keyrings \
-	&& wget -qO- https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null \
-	&& sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
-	&& echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
-	&& sudo apt update \
-	&& sudo apt install gh -y
-```
-```bash
-sudo apt update
-sudo apt install gh
+git clone https://github.com/megkhampton-afk/fred-dual-camera.git
+cd fred-dual-camera
 ```
 
-Now you can login with your GitHub account in the Raspberry Pi ([official guide](https://docs.github.com/en/enterprise-cloud@latest/github-cli/github-cli/quickstart)):
-```bash
-gh auth login
-```
-Follow the screen prompts, selecting `Github.com` for login, and `HTTPS` as the method. Select to open a browser window and login with your account. The browser will ask for a 8 letter code that is currently showing in the terminal.
+If your existing FrED Python environment already works, use that environment to run
+`python3 main.py --cameras-only`. Otherwise, on Raspberry Pi OS with a desktop:
 
-Now select the branch with your name or issue you are working on, so the code changes can be uploaded to the repository:
 ```bash
-git checkout <your name>
-```
-**Break things**. You can change the code as you wish, don't worry if something breaks as the safe and working version will always be available at `main` branch. To upload your local changes to the online repository, run in the terminal:
-```bash
-git add .  # Add your changes to staging phase
-git commit -m "Concise message with the changes made"  # Package all the current changes to be uploaded
-git push  # Upload to the online repo
+bash setup_install.sh
+bash start_fred.sh --cameras-only
 ```
 
-When you have a **working** new feature, bug fixed, or style changes, go to the browser in your computer, open this repo, enter the **Pull requests** tab, and click **New pull request**.
+The installer uses Raspberry Pi OS packages for Qt/OpenCV/NumPy/Matplotlib and creates
+`.venv` for the Adafruit drivers. The inherited hardware code uses `RPi.GPIO` and SPI;
+its compatibility with your specific Pi model and wiring must be checked on the device.
+The `--cameras-only` option does not initialize GPIO, motors, fan, or heater; the hardware
+controls displayed in this mode are inactive.
 
-There you can select your branch as the `compare`, and keep `main` as the base. Type **very detailed** instructions of your change and **Create** it.
+## Assign the two cameras
 
-Wait for a reviewer to check the change, and you'll receive an email notification if it has been approved or if you have to make modifications.
-For smoother review process aim to make **small pull requests**.
+```bash
+v4l2-ctl --list-devices
+ls -l /dev/v4l/by-id/
+cp cameras.yaml cameras.local.yaml
+nano cameras.local.yaml
+```
 
-You can find further information about the basics of Git and GitHub in this [workshop](https://github.com/RoBorregos/GitCourse)
+Set the `downstream` station's `source` to the **bottom camera**: this is the explicit
+selection of the camera supplying diameter feedback. Set `extruder_exit` to the other
+camera. Only `downstream` fills the original diameter-feedback data; `extruder_exit` is
+measurement-only. Swapping USB enumeration must not swap these roles.
 
-## Modules
+Set each station's `source` to a different camera. Defaults are OpenCV indices `0` and
+`1`, but Linux may assign the second USB camera `/dev/video2`, and one camera can expose
+several video nodes. Prefer quoted `/dev/v4l/by-id/...-video-index0` paths so the stations
+remain correctly assigned after reboot. Use `/dev/v4l/by-path/` when identical cameras
+lack unique serial IDs. Confirm each preview by briefly covering the corresponding lens.
+These sources require cameras exposed through OpenCV/Video4Linux; native CSI/libcamera-only
+cameras need a compatible capture interface first.
 
-![image](https://github.com/user-attachments/assets/8836b644-5aed-41a6-8425-1bcd4f87cab1)
+Set `position_mm` to the measured distance along the fiber path from a common origin
+(e.g. the die exit). Leave it `null` until measured. To operate with only the original
+camera, set `enabled: false` for `extruder_exit`. Restart after configuration changes.
+Machine-specific `*.local.yaml` files are ignored by Git.
 
-### `database.py`
-This module handles data storage and CSV file generation for the FrED device. It stores raw data, such as temperature readings, diameter readings, and motor speeds, and generates a CSV file with the collected data. The module also provides functions for retrieving and updating calibration data from a YAML file.
+## Calibrate and collect
 
-#### Methods:
-- `generate_csv(cls, filename: str) -> None`: Generate a CSV file with the data.
-- `get_calibration_data(field: str) -> float`: Get calibration data from the yaml file.
-- `update_calibration_data(field: str, value: str) -> None`: Update calibration data in the yaml file.
+1. Select each camera tab. Both cameras keep running whichever tab is selected.
+2. Place a reference wire of known diameter at the measurement plane, approximately
+   vertical in the central half of the image. Enter its actual diameter in mm (default
+   0.940 mm), adjust that camera's filters if necessary, then click **Calibrate this camera**.
+3. Calibration samples arriving frames without blocking the dashboard; it stops after
+   50 attempts or 15 seconds and needs at least 10 valid widths. Failed calibration retains
+   the prior coefficient. Results save immediately to `calibration.local.yaml`.
+4. Calibrate both stations for your optics. The original coefficient is retained for
+   compatibility, but the new station starts **uncalibrated** and reports pixels until
+   calibrated. Recalibrate after changing magnification, resolution, camera position,
+   or processing settings. Both calibration and measurement use the same cropped region.
+5. Click **Start / stop camera recording** to log both cameras and update their histories.
+   Previews remain live while recording is stopped. The original diameter plot is on the
+   left; the extruder-exit plot is inside its tab. Both status readouts appear below the tabs.
+6. Enter an experiment filename and click **Download CSV File**. Export before closing;
+   measurements are held in memory and are not automatically recovered after exit.
 
-### `extruder.py`
-This module controls the extrusion process of the FrED device. It manages the heater and stepper motor for the extruder, including temperature control using a thermistor and PID control. The module also provides functions for setting microstepping modes and stepping the motor in a given direction.
+The supplied code's active motor closed loop controls RPM. Its diameter-to-motor
+controller is commented out; this change does not enable it or let the new camera
+control the motor. Any future diameter controller should use the bottom-camera channel
+until a separately validated model is intentionally integrated.
 
-#### Methods:
-- `get_temperature(cls, voltage: float) -> float`: Get the average temperature from the voltage using Steinhart-Hart equation.
-- `set_microstepping(self, mode: str) -> None`: Set the microstepping mode.
-- `motor_step(self, direction: int) -> None`: Step the motor in the given direction.
-- `stepper_control_loop(self) -> None`: Move the stepper motor constantly.
-- `temperature_control_loop(self, current_time: float) -> None`: Closed loop control of the temperature of the extruder for desired diameter.
+For normal hardware operation after the camera check:
 
-### `fan.py`
-This module controls the fan used in the FrED device. It provides functions for starting, stopping, and updating the fan's duty cycle. The module also includes a control loop for setting the desired fan speed based on user input.
+```bash
+bash start_fred.sh
+```
 
-#### Methods:
-- `start(self, frequency: float, duty_cycle: float) -> None`: Start the fan PWM.
-- `stop(self) -> None`: Stop the fan PWM.
-- `update_duty_cycle(self, duty_cycle: float) -> None`: Update speed.
-- `control_loop(self) -> None`: Set the desired speed.
+## Data for the later mass-flow model
 
-### `fiber_camera.py`
-This module processes video from the camera to obtain the fiber diameter and display it. It captures and processes frames from the camera, detects edges, and calculates the fiber diameter. The module also provides functions for calibrating the camera and updating the displayed images.
+Export produces two files:
 
-#### Methods:
-- `camera_loop(self) -> None`: Loop to capture and process frames from the camera.
-- `get_edges(self, frame: img) -> Tuple[img, img]`: Filter the frame to enhance the edges.
-- `get_fiber_diameter(self, lines: List[x0,y0,x1,y1]) -> float`: Get the fiber diameter from the edges detected in the image.
-- `plot_lines(self, frame: img, lines: List[x0,y0,x1,y1]) -> None`: Plot the detected lines on the frame.
-- `calibrate(self)`: Calibrate the camera.
+- `NAME.csv`: existing temperature, extruder command RPM, fan, downstream diameter,
+  and measured spooler RPM tables. Existing downstream diameter consumers never mix in
+  extruder-exit data. Open-loop spooler readings now use the correct storage field.
+- `NAME_cameras.csv`: one row per processed camera sample, including `run_id`, UTC run
+  start, station ID, source, position, elapsed timestamp, frame-receipt Unix timestamp,
+  sample interval, pixel width, diameter in mm, mm/pixel coefficient, status, and filter
+  settings. Blank diameter means unavailable/uncalibrated/invalid, **not zero**. Filter
+  settings are a JSON object inside one CSV field. Calibration frames are excluded.
 
-### `main.py`
-This is the main file for running the FrED device. It initializes the user interface and starts the hardware control thread. The hardware control thread manages the fan, spooler, and extruder, and updates the device's state based on user input and sensor readings.
+Both camera and hardware timestamps use the same monotonic process clock. Camera times
+are **software frame-receipt times**, not exposure timestamps. Cameras are not hardware
+synchronized. A GUI timer processes the most recent frame at roughly 5 Hz per station;
+older frames are discarded rather than queued. Actual intervals are exported. A missing
+camera retries independently; a stalled driver cannot block the other camera's capture.
+Plots retain the latest 600 samples, while exports include all recorded samples since launch.
+One program launch is one run ID; stopping and restarting recording appends to that run.
+Use a fresh launch and a unique filename for each separate experimental run.
 
-### `spooler.py`
-This module controls the spooling process of the FrED device. It manages the DC motor for the spooler, including PID control for motor speed and diameter control. The module also provides functions for calibrating the motor and updating the duty cycle based on the desired RPM.
+This stage collects widths; it does not fit or claim to measure mass flow. Later, for an
+approximately circular fiber, use area A = pi*d^2/4 and compare rho*A*v along the fiber.
+We still need measured/calibrated local line speeds, density assumptions (including
+thermal effects where relevant), transport-delay alignment, uncertainty estimates, and
+separate fitting and held-out runs. Motor RPM is not automatically local fiber speed.
+The inherited Hough estimator measures horizontal edge span and can include background
+edges; use a clean contrasting background and approximately vertical fiber. Validate
+against known wires before treating it as a metrology instrument. Raw images are not
+archived by this version; pixel widths, calibration, and processing settings are exported.
 
-#### Methods:
-- `initialize_encoder(self) -> None`: Initialize the encoder and SPI.
-- `start(self, frequency: float, duty_cycle: float) -> None`: Start the DC Motor PWM.
-- `stop(self) -> None`: Stop the DC Motor PWM.
-- `update_duty_cycle(self, duty_cycle: float) -> None`: Update the DC Motor PWM duty cycle.
-- `get_average_diameter(self) -> float`: Get the average diameter of the fiber.
-- `diameter_to_rpm(self, diameter: float) -> float`: Convert the fiber diameter to RPM of the spooling motor.
-- `rpm_to_duty_cycle(self, rpm: float) -> float`: Convert the RPM to duty cycle.
-- `motor_control_loop(self, current_time: float) -> None`: Closed loop control of the DC motor for desired diameter.
-- `calibrate(self) -> None`: Calibrate the DC Motor.
+## Validation
 
-### `user_interface.py`
-This module sets up the layout of the user interface for the FrED device. It provides functions for adding plots, controls, and buttons to the interface, as well as updating the displayed values based on user input and sensor readings. The module also includes functions for starting the GUI and handling user interactions.
+```bash
+python -m pip install -r requirements-test.txt
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
+```
 
-#### Methods:
-- `add_plots(self) -> Tuple[Plot,Plot,Plot]`: Add plots to the layout.
-- `add_diameter_controls(self) -> Tuple[QDoubleSpinBox, QDoubleSpinBox, QDoubleSpinBox]`: Add UI spin boxes to control the diameter.
-- `add_motor_controls(self) -> Tuple[QDoubleSpinBox, QDoubleSpinBox, QDoubleSpinBox]`: Add UI spin boxes to control the motors.
-- `add_temperature_controls(self) -> Tuple[QLabel, QSlider, QDoubleSpinBox, QDoubleSpinBox, QDoubleSpinBox]`: Add UI controls for the temperature.
-- `add_fan_controls(self) -> Tuple[QLabel, QSlider]`: Add UI controls for the fan.
-- `add_buttons(self) -> None`: Add buttons to the layout.
-- `start_gui(self) -> None`: Start the GUI.
-- `update_temperature_slider_label(self, value) -> None`: Update the temperature slider label.
-- `update_fan_slider_label(self, value) -> None`: Update the fan slider label.
-- `spooling_control_toggle(self) -> None`: Toggle the spooling control.
-- `set_start_device(self) -> None`: Set start device flag.
-- `set_calibrate_motor(self) -> None`: Set calibrate motor flag.
-- `set_calibrate_camera(self) -> None`: Call calibrate camera.
-- `set_download_csv(self) -> None`: Call download csv from database.
-- `show_message(self, title: str, message: str) -> None`: Show a message box.
+Tests exercise synthetic images, independent calibration, missing cameras, recording
+start/stop, CSV output, actual slider parameters, capture ownership/shutdown, and both
+Qt panels. GitHub Actions runs these without GPIO. Desktop tests do not establish actual
+camera accuracy, USB throughput, or Raspberry Pi hardware operation. On the Pi, verify
+station assignment, calibrate both cameras, disconnect/reconnect the second camera,
+record a short run, and inspect both CSV files before collecting model-fitting runs.

@@ -1,8 +1,7 @@
-# Shell Script to Start FrED Device
-
-# stop script on error
+#!/bin/bash
 set -e
-
-# Start FrED Application
-printf "\nRunning FrED application...\n"
-python3 main.py 
+cd "$(dirname "$0")"
+if [ -x .venv/bin/python ]; then
+  exec .venv/bin/python main.py "$@"
+fi
+exec python3 main.py "$@"

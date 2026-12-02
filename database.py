@@ -1,8 +1,55 @@
 import yaml
 import csv
+import json
+import time
+import uuid
+from pathlib import Path
+from datetime import datetime, timezone
 
 class Database():
     """Class to store the raw data and generate the CSV file"""
+    root = Path(__file__).resolve().parent
+    start_monotonic = time.monotonic()
+    run_id = str(uuid.uuid4())
+    run_started_utc = datetime.now(timezone.utc).isoformat()
+    camera_samples = []
+
+    @classmethod
+    def elapsed(cls):
+        return time.monotonic() - cls.start_monotonic
+
+    @classmethod
+    def record_camera(cls, config, timestamp, unix_timestamp, dt, pixels, diameter,
+                      coefficient, status, target, settings):
+        cls.camera_samples.append({
+            'run_id': cls.run_id, 'run_started_utc': cls.run_started_utc,
+            'camera_id': config['id'], 'camera_label': config['label'],
+            'camera_source': config['source'], 'position_mm': config.get('position_mm'),
+            'timestamp_s': timestamp, 'frame_received_unix_s': unix_timestamp,
+            'dt_s': dt, 'width_px': pixels, 'diameter_mm': diameter,
+            'mm_per_pixel': coefficient if coefficient > 0 else None,
+            'status': status,
+            'target_diameter_mm': target if config['id'] == 'downstream' else None,
+            'processing_settings': json.dumps(settings, sort_keys=True),
+        })
+        # Existing diameter consumers continue to receive ONLY valid downstream data.
+        if config['id'] == 'downstream' and diameter is not None:
+            cls.camera_timestamps.append(timestamp)
+            cls.diameter_delta_time.append(dt if dt is not None else 0.0)
+            cls.diameter_readings.append(diameter)
+            cls.diameter_setpoint.append(target)
+
+    @classmethod
+    def export_camera_csv(cls, filename):
+        fields = ['run_id', 'run_started_utc', 'camera_id', 'camera_label',
+                  'camera_source', 'position_mm', 'timestamp_s', 'frame_received_unix_s',
+                  'dt_s', 'width_px', 'diameter_mm', 'mm_per_pixel', 'status',
+                  'target_diameter_mm', 'processing_settings']
+        with open(filename, 'w', newline='', encoding='utf-8') as file:
+            writer = csv.DictWriter(file, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(list(cls.camera_samples))
+
     time_readings = []
     
     temperature_timestamps = []  # For future temperature measurements
@@ -39,7 +86,10 @@ class Database():
     @classmethod
     def generate_csv(cls, filename: str) -> None:
         """Generate a CSV file with the data"""
-        filename = filename + ".csv"
+        filename = str(filename)
+        if not filename.lower().endswith('.csv'):
+            filename += '.csv'
+        cls.export_camera_csv(str(Path(filename).with_suffix('')) + '_cameras.csv')
         with open(filename, mode='w', newline='', encoding='utf-8') as file:
             writer = csv.writer(file)
         
@@ -163,19 +213,20 @@ class Database():
 
 
 
-    @staticmethod
-    def get_calibration_data(field: str) -> float:
-        """Get calibration data from the yaml file"""
-        with open("calibration.yaml", "r", encoding="utf-8") as file:
-            calibration_data = yaml.unsafe_load(file)
-        return calibration_data[field]
+    @classmethod
+    def get_calibration_data(cls, field: str) -> float:
+        data = yaml.safe_load((cls.root / 'calibration.yaml').read_text(encoding='utf-8')) or {}
+        local = cls.root / 'calibration.local.yaml'
+        if local.exists():
+            data.update(yaml.safe_load(local.read_text(encoding='utf-8')) or {})
+        return float(data.get(field, -1))
 
-    @staticmethod
-    def update_calibration_data(field: str, value: str) -> None:
-        """Update calibration data in the yaml file"""
-        with open("calibration.yaml", "r") as file:
-            calibration_data = yaml.unsafe_load(file)
-        with open("calibration.yaml", "w") as file:
-            calibration_data[field] = float(value)
-            yaml.dump(calibration_data, file)
-
+    @classmethod
+    def update_calibration_data(cls, field: str, value: str) -> None:
+        path = cls.root / 'calibration.local.yaml'
+        data = yaml.safe_load(path.read_text(encoding='utf-8')) if path.exists() else {}
+        data = data or {}
+        data[field] = float(value)
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(yaml.safe_dump(data), encoding='utf-8')
+        temporary.replace(path)
