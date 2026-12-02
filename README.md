@@ -135,3 +135,25 @@ Qt panels. GitHub Actions runs these without GPIO. Desktop tests do not establis
 camera accuracy, USB throughput, or Raspberry Pi hardware operation. On the Pi, verify
 station assignment, calibrate both cameras, disconnect/reconnect the second camera,
 record a short run, and inspect both CSV files before collecting model-fitting runs.
+
+## Diagnose “camera unavailable”
+
+Close the dashboard and other camera apps, then run in the same Python environment:
+
+```bash
+git pull
+python3 diagnose_cameras.py
+```
+
+No additional packages beyond the app dependencies are needed. The command lists Linux
+video nodes, stable device paths and access checks, then tests configured cameras and
+other discovered nodes separately. Each probe times out after 10 seconds so a stalled
+driver does not prevent testing the next device. OpenCV's own error output is retained.
+It never saves images or initializes the heater/motors. Use `--source /dev/video2` to
+check one specific source. `PASS` means a frame was received at the requested 640x480
+setting (the actual returned resolution is printed). An open failure alone does not
+identify its cause: check the listed node/access, other apps, and camera interface.
+A discovered node can be a metadata node and legitimately fail capture. Separate tests
+do not prove both cameras work simultaneously; if both pass separately but not together,
+check USB power/bandwidth and simultaneous access. Paste the full output when asking
+for help. Do not change calibration to resolve a device-open failure.
