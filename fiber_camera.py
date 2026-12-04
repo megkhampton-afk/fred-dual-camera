@@ -128,6 +128,8 @@ class FiberCamera(QWidget):
 
     @staticmethod
     def show_image(label, frame, image_format):
+        if not label.isVisible():
+            return
         image = QImage(frame.data, frame.shape[1], frame.shape[0], frame.strides[0], image_format).copy()
         label.setPixmap(QPixmap.fromImage(image).scaled(380, 150, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
@@ -139,7 +141,7 @@ class FiberCamera(QWidget):
             self.collect_calibration(None)
         if packet is None:
             if time.monotonic() - self.last_received > 2:
-                self.status_label.setText('No recent frame — check camera connection')
+                self.status_label.setText('No recent frame â€” check camera connection')
                 self.raw_image.setText('No recent frame')
                 self.processed_image.setText('No recent frame')
             return
@@ -163,7 +165,7 @@ class FiberCamera(QWidget):
             except cv2.error:
                 status = 'processing_error'
         else:
-            self.raw_image.setText('Camera unavailable — retrying')
+            self.raw_image.setText('Camera unavailable â€” retrying')
             self.processed_image.setText('No frame')
         if self.calibration is not None:
             self.collect_calibration(pixels)

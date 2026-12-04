@@ -1,3 +1,4 @@
+import threading
 from typing import Tuple
 from PyQt5.QtWidgets import QApplication, QWidget, QGridLayout, QLabel, QDoubleSpinBox, QSlider, QPushButton, QMessageBox, QLineEdit, QCheckBox, QVBoxLayout, QHBoxLayout, QTabWidget, QScrollArea
 from PyQt5.QtCore import QTimer, Qt, pyqtSignal, QObject
@@ -441,7 +442,8 @@ class UserInterface():
     class Plot(FigureCanvas):
         requested_update = pyqtSignal(float, float, float)
         def __init__(self, title: str, y_label: str) -> None:
-            self.figure = Figure(figsize=(4, 2.4), tight_layout=True)
+            self.figure = Figure(figsize=(4, 2.4))
+            self.figure.subplots_adjust(left=0.18, bottom=0.23, right=0.96, top=0.86)
             self.axes = self.figure.add_subplot(111)
             super(UserInterface.Plot, self).__init__(self.figure)
             self.axes.set_title(title)
@@ -454,9 +456,23 @@ class UserInterface():
             self.x_data = []
             self.y_data = []
             self.setpoint_data = []
-            self.requested_update.connect(self._update_plot)
+            self.pending_lock = threading.Lock()
+            self.pending_sample = None
+            self.render_timer = QTimer(self)
+            self.render_timer.timeout.connect(self.render_latest)
+            self.render_timer.start(500)
+
+        def render_latest(self):
+            # Keep only the latest display update; full measurements remain in Database.
+            if not self.isVisible():
+                return
+            with self.pending_lock:
+                sample, self.pending_sample = self.pending_sample, None
+            if sample is not None:
+                self._update_plot(*sample)
         def update_plot(self, x: float, y: float, setpoint: float) -> None:
-            self.requested_update.emit(x, y, setpoint)
+            with self.pending_lock:
+                self.pending_sample = (x, y, setpoint)
 
         def _update_plot(self, x: float, y: float, setpoint: float) -> None:
             self.x_data.append(x)
@@ -465,8 +481,6 @@ class UserInterface():
             self.x_data = self.x_data[-600:]
             self.y_data = self.y_data[-600:]
             self.setpoint_data = self.setpoint_data[-600:]
-            self.progress_line.set_label(f"{self.axes.get_title()}: {y:.2f}")
-            self.axes.legend()
             self.progress_line.set_data(self.x_data, self.y_data)
             self.setpoint_line.set_data(self.x_data, self.setpoint_data)
             self.axes.relim()
