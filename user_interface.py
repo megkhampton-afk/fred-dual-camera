@@ -1,7 +1,8 @@
+from pathlib import Path
 import threading
 from typing import Tuple
 from PyQt5.QtWidgets import QApplication, QWidget, QGridLayout, QLabel, QDoubleSpinBox, QSlider, QPushButton, QMessageBox, QLineEdit, QCheckBox, QVBoxLayout, QHBoxLayout, QTabWidget, QScrollArea
-from PyQt5.QtCore import QTimer, Qt, pyqtSignal, QObject
+from PyQt5.QtCore import QTimer, Qt, pyqtSignal, QObject, QStandardPaths
 from PyQt5.QtGui import QPixmap, QImage, QFont
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
@@ -430,11 +431,19 @@ class UserInterface():
 
     def set_download_csv(self) -> None:
         try:
-            Database.generate_csv(self.csv_filename.text().strip() or 'fred_run')
+            desktop = Path(QStandardPaths.writableLocation(QStandardPaths.DesktopLocation) or str(Path.home() / 'Desktop'))
+            desktop.mkdir(parents=True, exist_ok=True)
+            filename = Path(self.csv_filename.text().strip() or 'fred_run').name
+            if filename in ('', '.', '..'):
+                filename = 'fred_run'
+            output = desktop / filename
+            if output.suffix.lower() != '.csv':
+                output = Path(str(output) + '.csv')
+            Database.generate_csv(str(output))
         except OSError as error:
             self.show_message('Export failed', str(error))
             return
-        self.show_message('Export complete', 'Saved hardware CSV and companion _cameras.csv with both stations.')
+        self.show_message('Export complete', f'Saved to Desktop:\n{output}\n{output.with_name(output.stem + "_cameras.csv")}')
 
     def show_message(self, title: str, message: str) -> None:
         self.messages.message.emit(title, message)
