@@ -160,6 +160,7 @@ class Spooler:
             
             # Apply to motor
             self.update_duty_cycle(output_duty_cycle)
+            self.gui.spooler_status = (f"Spooler target {setpoint_rpm:.1f} RPM | measured {current_rpm:.1f} RPM | commanded PWM {output_duty_cycle:.1f}%")
             
             # Update plots
             self.gui.motor_plot.update_plot(current_time, current_rpm, setpoint_rpm)
@@ -176,7 +177,8 @@ class Spooler:
             
         except Exception as e:
             print(f"Error in motor close loop control: {e}")
-            self.gui.show_message("Error", "Error in motor close loop control")
+            self.gui.spooler_status = f"Spooler error: {type(e).__name__}: {e}"
+            self.gui.show_message("Error", self.gui.spooler_status)
 
 
     

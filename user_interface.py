@@ -41,6 +41,9 @@ class UserInterface():
         self.dc_motor_pwm_label, self.dc_motor_pwm = self.add_dc_motor_controls()
         self.motor_setpoint, self.motor_kp, self.motor_ki, self.motor_kd = self.add_motor_pid_controls()
 
+        self.hardware_ready = False
+        self.hardware_status = "Hardware not initialized"
+        self.spooler_status = "Spooler: no control samples yet"
         self.device_started = False
         self.start_motor_calibration = False
         self.heater_open_loop_enabled = False
@@ -64,6 +67,9 @@ class UserInterface():
         self.layout.addWidget(self.csv_filename, 25, 8)
         self.layout.addWidget(QLabel('Export name (hardware + camera CSV files)'), 24, 8)
 
+        self.hardware_label = QLabel()
+        self.hardware_label.setWordWrap(True)
+        self.layout.addWidget(self.hardware_label, 26, 8)
         self.add_buttons()
 
         self.content.setLayout(self.layout)
@@ -124,6 +130,7 @@ class UserInterface():
         return panel
 
     def update_cameras(self):
+        self.hardware_label.setText(self.hardware_status + "\n" + self.spooler_status)
         for camera in self.cameras:
             camera.camera_loop()
         self.camera_summary.setText('\n'.join(
@@ -360,6 +367,9 @@ class UserInterface():
         self.fan_duty_cycle_label.setText(f"Fan Duty Cycle: {value} %")
 
     def set_heater_open_loop(self) -> None:
+        if not self.hardware_ready:
+            self.show_message("Hardware unavailable", self.hardware_status)
+            return
         if self.device_started:
             QMessageBox.warning(self.app.activeWindow(), "Control Error", 
                 "Cannot start open loop control while close loop is running.\n"
@@ -374,6 +384,9 @@ class UserInterface():
                 "Heater Control", "Heater open loop control stopped.")
 
     def set_dc_motor_open_loop(self) -> None:
+        if not self.hardware_ready:
+            self.show_message("Hardware unavailable", self.hardware_status)
+            return
         if self.dc_motor_close_loop_enabled:
             QMessageBox.warning(self.app.activeWindow(), 
                               "Control Error",
@@ -391,6 +404,9 @@ class UserInterface():
                                   "DC Motor open loop control stopped.")
 
     def set_motor_close_loop(self) -> None:
+        if not self.hardware_ready:
+            self.show_message("Hardware unavailable", self.hardware_status)
+            return
         if self.dc_motor_open_loop_enabled:
             QMessageBox.warning(self.app.activeWindow(), 
                               "Control Error",
@@ -419,6 +435,9 @@ class UserInterface():
                 "Camera Feedback", "Camera feedback stopped.")
 
     def set_start_device(self) -> None:
+        if not self.hardware_ready:
+            self.show_message("Hardware unavailable", self.hardware_status)
+            return
         if self.heater_open_loop_enabled:
             QMessageBox.warning(self.app.activeWindow(), 
                 "Control Error",

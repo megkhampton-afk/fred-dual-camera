@@ -7,27 +7,33 @@ from user_interface import UserInterface
 
 def hardware_control(gui: UserInterface, stop_event: threading.Event) -> None:
     """Thread to handle hardware control"""
-    import RPi.GPIO as GPIO
-    from fan import Fan
-    from spooler import Spooler
-    from extruder import Extruder
     fan = spooler = extruder = None
-    GPIO.setmode(GPIO.BCM)
-    GPIO.setwarnings(False)
+    GPIO = None
+    gui.hardware_ready = False
     try:
+        import RPi.GPIO as GPIO
+        from fan import Fan
+        from spooler import Spooler
+        from extruder import Extruder
+        GPIO.setmode(GPIO.BCM)
+        GPIO.setwarnings(False)
         fan = Fan(gui)
         spooler = Spooler(gui)
         extruder = Extruder(gui)
         
         fan.start(50) # Start fan at 50% duty cycle
         spooler.start(1000, 0)
+        gui.hardware_ready = True
+        gui.hardware_status = "Hardware initialized"
     except Exception as e:
-        print(f"Error in hardware control: {e}")
+        gui.hardware_status = f"Hardware startup failed: {type(e).__name__}: {e}"
+        print(gui.hardware_status, flush=True)
         gui.show_message("Error while starting the device", str(e))
         for device in (fan, spooler, extruder):
             if device is not None:
                 device.stop()
-        GPIO.cleanup()
+        if GPIO is not None:
+            GPIO.cleanup()
         return
 
     while not stop_event.is_set():
@@ -60,7 +66,9 @@ def hardware_control(gui: UserInterface, stop_event: threading.Event) -> None:
 
             stop_event.wait(0.05)
         except Exception as e:
-            print(f"Error in hardware control loop: {e}")
+            gui.hardware_ready = False
+            gui.hardware_status = f"Hardware loop failed: {e}"
+            print(gui.hardware_status, flush=True)
             gui.show_message("Error in hardware control loop",
                              "Please restart the program.")
             fan.stop()
@@ -68,6 +76,7 @@ def hardware_control(gui: UserInterface, stop_event: threading.Event) -> None:
             extruder.stop()
             break
 
+    gui.hardware_ready = False
     for device in (fan, spooler, extruder):
         device.stop()
     GPIO.cleanup()
@@ -85,7 +94,8 @@ if __name__ == "__main__":
         hardware_thread = threading.Thread(target=hardware_control, args=(ui, stop_event))
         hardware_thread.start()
     else:
-        ui.window.setWindowTitle('MIT FrED — cameras only (hardware controls inactive)')
+        ui.hardware_status = 'Cameras-only mode: hardware disabled'
+        ui.window.setWindowTitle('MIT FrED â€” cameras only (hardware controls inactive)')
     ui.app.aboutToQuit.connect(stop_event.set)
     try:
         ui.start_gui()
