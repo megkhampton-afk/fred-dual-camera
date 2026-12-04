@@ -92,6 +92,8 @@ class UserInterface():
                                  ('Use binary for edges', 'use_binary_for_edges')]:
             checkbox = QCheckBox(label)
             checkbox.setChecked(getattr(camera, attribute))
+            if camera.camera_id == "downstream" and attribute == "use_binary_for_edges":
+                checkbox.setEnabled(False)
             checkbox.toggled.connect(lambda checked, c=camera, a=attribute: setattr(c, a, checked))
             layout.addWidget(checkbox)
         for label, attribute, low, high in [('Canny lower', 'canny_lower', 0, 150),
@@ -101,6 +103,9 @@ class UserInterface():
             slider = QSlider(Qt.Horizontal)
             slider.setRange(low, high)
             slider.setValue(getattr(camera, attribute))
+            if camera.camera_id == "downstream":
+                slider.setEnabled(False)
+                slider.setToolTip("Original bottom-camera detection uses fixed thresholds.")
             value = QLabel(str(slider.value()))
             slider.valueChanged.connect(lambda v, c=camera, a=attribute, l=value: (setattr(c, a, v), l.setText(str(v))))
             row.addWidget(QLabel(label))

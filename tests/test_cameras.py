@@ -108,13 +108,22 @@ class CameraTests(unittest.TestCase):
         self.assertIsNone(Database.camera_samples[0]['dt_s'])
 
     def test_threshold_controls_reach_opencv(self):
-        camera = self.cameras[0]
+        camera = self.cameras[1]
         camera.canny_lower, camera.canny_upper, camera.hough_threshold = 15, 300, 55
         with patch('fiber_camera.cv2.Canny', wraps=__import__('cv2').Canny) as canny, \
              patch('fiber_camera.cv2.HoughLinesP', return_value=None) as hough:
             camera.process_frame(frame())
         self.assertEqual(canny.call_args.args[1:3], (15, 300))
         self.assertEqual(hough.call_args.args[3], 55)
+
+    def test_bottom_camera_keeps_original_thresholds(self):
+        camera = self.cameras[0]
+        camera.canny_lower, camera.canny_upper, camera.hough_threshold = 15, 300, 55
+        with patch('fiber_camera.cv2.Canny', wraps=__import__('cv2').Canny) as canny, \
+             patch('fiber_camera.cv2.HoughLinesP', return_value=None) as hough:
+            camera.process_frame(frame())
+        self.assertEqual(canny.call_args.args[1:3], (100, 250))
+        self.assertEqual(hough.call_args.args[3], 30)
 
     def test_capture_owned_and_released_by_reader_thread(self):
         owners = []

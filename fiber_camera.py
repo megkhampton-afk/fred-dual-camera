@@ -26,9 +26,6 @@ class CameraReader(threading.Thread):
                 try:
                     if capture is None:
                         capture = cv2.VideoCapture(self.source)
-                        capture.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-                        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                        capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                     success, frame = capture.read()
                 except cv2.error:
                     success, frame = False, None
@@ -93,8 +90,10 @@ class FiberCamera(QWidget):
         if self.gaussian_enabled:
             gray = cv2.GaussianBlur(gray, (5, 5), 0)
         binary = cv2.threshold(gray, 100, 255, cv2.THRESH_BINARY)[1] if self.binary_enabled else gray.copy()
-        edges = cv2.Canny(binary if self.use_binary_for_edges else gray,
-                          self.canny_lower, self.canny_upper, apertureSize=3)
+        # Restore the original fixed detection settings for the bottom camera.
+        lower, upper = (100, 250) if self.camera_id == 'downstream' else (self.canny_lower, self.canny_upper)
+        use_binary = True if self.camera_id == 'downstream' else self.use_binary_for_edges
+        edges = cv2.Canny(binary if use_binary else gray, lower, upper, apertureSize=3)
         return edges, binary
 
     def get_fiber_diameter_in_pixels(self, lines):
@@ -118,7 +117,8 @@ class FiberCamera(QWidget):
         height = rgb.shape[0]
         rgb = np.ascontiguousarray(rgb[height // 4:3 * height // 4, :])
         edges, binary = self.get_edges(rgb)
-        lines = cv2.HoughLinesP(edges, 1, np.pi / 180, self.hough_threshold,
+        lines = cv2.HoughLinesP(edges, 1, np.pi / 180,
+                                30 if self.camera_id == 'downstream' else self.hough_threshold,
                                 minLineLength=30, maxLineGap=100)
         pixels = self.get_fiber_diameter_in_pixels(lines)
         if lines is not None:
