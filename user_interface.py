@@ -505,11 +505,20 @@ class UserInterface():
             output = desktop / filename
             if output.suffix.lower() != '.csv':
                 output = Path(str(output) + '.csv')
+            original = output
+            suffix = 1
+            while output.exists() or output.with_name(output.stem + '_cameras.csv').exists():
+                output = original.with_name(f'{original.stem}_{suffix}.csv')
+                suffix += 1
             Database.generate_csv(str(output))
-        except OSError as error:
+        except Exception as error:
             self.show_message('Export failed', str(error))
             return
-        self.show_message('Export complete', f'Saved to Desktop:\n{output}\n{output.with_name(output.stem + "_cameras.csv")}')
+        positions = sum(row.get('end_y_px') is not None for row in Database.camera_samples)
+        detail = f'Camera rows: {len(Database.camera_samples)} | Valid end positions: {positions}'
+        if positions == 0:
+            detail += '\nNO END POSITIONS SAVED. Enable cut-end tracking AND camera recording; verify the red line follows the end.'
+        self.show_message('Export complete', f'Saved to Desktop:\n{output}\n{output.with_name(output.stem + "_cameras.csv")}\n\n{detail}')
 
     def show_message(self, title: str, message: str) -> None:
         self.messages.message.emit(title, message)
