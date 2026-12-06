@@ -137,6 +137,7 @@ class UserInterface():
                 ('ROI left (%)', 'end_left', 100, 1),
                 ('ROI right (%)', 'end_right', 100, 1),
                 ('White-pixel brightness threshold', 'end_threshold', 255, 0),
+                ('Maximum end speed (pixels/s)', 'end_max_speed', 10000, 1),
                 ('Vertical mm/pixel (0 = uncalibrated)', 'end_scale', 100, 6)]:
                 row = QHBoxLayout()
                 control = QDoubleSpinBox()

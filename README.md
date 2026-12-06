@@ -217,3 +217,14 @@ rule. Inspect the red line before recording. Lower the threshold if the white en
 is too dim; raise it to reject dimmer background. CSV end_detector identifies this
 algorithm as top_three_white_v1; end_threshold is absolute grayscale brightness.
 The legacy end_dark_on_light field is not used by this version.
+
+### End-position rejection filters
+
+Live tracking now rejects candidates within five pixels of either vertical frame
+boundary and jumps faster than the configurable Maximum end speed (pixels/s),
+default 20. This is a provisional limit: adjust to your expected motion. Three
+consecutive plausible observations are required before accepting a track. Gaps
+over 1.5 seconds reset it. Rejected values remain in end_raw_y_px, with a reason
+in end_tracking_status; end_y_px and velocity stay blank until acceptance.
+These filters do not identify a smoothly moving false object. Visually confirm
+tracking and start camera recording only when the real cut end is visible.

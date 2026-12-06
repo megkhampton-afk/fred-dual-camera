@@ -82,6 +82,7 @@ class FiberCamera(QWidget):
         self.last_full_frame = None
         self.end_left, self.end_right = 45.0, 55.0
         self.end_threshold = 200
+        self.end_max_speed = 20.0
         self.end_dark = True
         self.end_scale = 0.0
         self.end_image = QLabel('Enable cut-end tracking to see the full frame')
@@ -165,7 +166,7 @@ class FiberCamera(QWidget):
         tracking = None
         if self.camera_id == 'extruder_exit' and self.track_end:
             tracking = self.end_tracker.measure(frame, timestamp, self.end_left, self.end_right,
-                                                self.end_threshold, self.end_dark, self.end_scale)
+                                                self.end_threshold, self.end_dark, self.end_scale, self.end_max_speed)
             self.end_status.setText(f"End: {tracking['end_tracking_status']} | y={tracking['end_y_px']} px | speed={tracking['end_velocity_mm_s']} mm/s")
             if frame is not None:
                 preview = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)

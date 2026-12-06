@@ -2,7 +2,7 @@
 import cv2
 import numpy as np
 
-FIELDS = ['end_detector', 'end_y_px', 'end_y_mm', 'end_velocity_mm_s', 'end_tracking_status',
+FIELDS = ['end_raw_y_px', 'end_max_speed_px_s', 'end_boundary_margin_px', 'end_detector', 'end_y_px', 'end_y_mm', 'end_velocity_mm_s', 'end_tracking_status',
           'vertical_mm_per_pixel', 'end_roi_left_percent', 'end_roi_right_percent',
           'end_threshold', 'end_dark_on_light', 'frame_width_px', 'frame_height_px']
 
@@ -14,9 +14,9 @@ class EndTracker:
     def reset(self):
         self.history = []
 
-    def measure(self, frame, timestamp, left, right, threshold, dark, scale):
+    def measure(self, frame, timestamp, left, right, threshold, dark, scale, max_speed=20.0, margin=5):
         result = dict.fromkeys(FIELDS)
-        result.update(end_detector='top_three_white_v1', end_tracking_status='lost', vertical_mm_per_pixel=scale if scale > 0 else None,
+        result.update(end_max_speed_px_s=max_speed, end_boundary_margin_px=margin, end_detector='top_three_white_filtered_v2', end_tracking_status='lost', vertical_mm_per_pixel=scale if scale > 0 else None,
                       end_roi_left_percent=left, end_roi_right_percent=right,
                       end_threshold=threshold, end_dark_on_light=dark)
         if frame is None:
@@ -25,7 +25,7 @@ class EndTracker:
             return result
         h,w=frame.shape[:2]
         result.update(frame_width_px=w, frame_height_px=h)
-        settings=(left,right,threshold,dark,scale,h,w)
+        settings=(left,right,threshold,dark,scale,h,w,max_speed,margin)
         if settings != self.settings:
             self.reset(); self.settings=settings
         x0,x1=int(w*left/100),int(w*right/100)
@@ -39,11 +39,19 @@ class EndTracker:
         rows = np.flatnonzero(np.any(three_wide, axis=1))
         if not len(rows):
             self.reset(); return result
-        y=float(rows[0]); result['end_y_px']=y
-        if self.history and (timestamp<=self.history[-1][0] or timestamp-self.history[-1][0]>1.5
-                             or abs(y-self.history[-1][1])>h*.15):
-            self.reset()
+        y=float(rows[0]); result['end_raw_y_px']=y
+        if y < margin or y >= h-margin:
+            self.reset(); result['end_tracking_status']='boundary_rejected'; return result
+        if self.history:
+            dt=timestamp-self.history[-1][0]
+            if dt<=0 or dt>1.5:
+                self.reset()
+            elif abs(y-self.history[-1][1])>max_speed*dt:
+                self.reset(); result['end_tracking_status']='jump_rejected'; return result
         self.history.append((timestamp,y)); self.history=self.history[-15:]
+        if len(self.history)<3:
+            result['end_tracking_status']='confirming'; return result
+        result['end_y_px']=y
         if scale<=0 or not np.isfinite(scale):
             result['end_tracking_status']='uncalibrated'; return result
         result['end_y_mm']=y*scale
