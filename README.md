@@ -172,11 +172,19 @@ It does not affect the bottom-camera detector or command motors/heater.
    the red horizontal line follows the actual upper end. It must visibly match the
    physical end; a tracking status of ok is not a metrology guarantee. Transparent
    glue or glare may require different lighting. No boundary means missing data.
-4. Enter independently calibrated **vertical mm/pixel**. Divide a known vertical
-   distance at the stick plane by its pixel separation in an image at the SAME
-   capture resolution. Do not use screen-preview pixels or sensor pixel pitch.
+4. Set the **vertical mm/pixel**. It is saved to `calibration.local.yaml` and reloaded
+   at the next launch. Pick one:
+   - **Vertical = horizontal mm/px** copies this camera's horizontal calibration. This is
+     right only if the camera's pixels are square at the capture resolution.
+   - **Calibrate vertical (wire laid horizontally)** measures the same reference wire
+     turned 90 degrees, in the same plane as the stick, and sets vertical = diameter /
+     thickness in rows. The status line shows vertical/horizontal: about 1.00 means
+     square pixels; about 0.75 means the camera squeezes a 16:9 sensor into 640x480.
+   - Type a value measured some other way, such as a ruler's known vertical distance
+     divided by its pixel separation at the SAME capture resolution. A typed value
+     applies to this session only.
    Zero still records pixel position but leaves physical position/velocity blank.
-   Tracking settings must be entered each launch and are included in the CSV.
+   Other tracking settings must be entered each launch and are included in the CSV.
 5. Click **Start / stop camera recording** before the trial. Confirm the red line
    moves with the end and the numeric y position changes. Stop recording afterward
    and export before closing, as usual. Both CSV files save to Desktop.
@@ -194,6 +202,25 @@ reset the fit. Fast motion may not be resolvable at this rate. Verify against kn
 motion before using estimates for model fitting. Exported positions allow offline
 refitting even if speed is missing. This version does not save video; inspect the
 live overlay and a short exported test before committing to a full experiment.
+
+### Checking the vertical scale offline (`pixel_aspect.py`)
+
+Cheap USB microscopes (for example the Cainda X10 or the 2MP 1920x1080 B10) can make
+640x480 either by cropping/binning the sensor (square pixels, vertical = horizontal)
+or by stretching a 16:9 sensor image (vertical = 0.75 x horizontal). Specifications
+do not say which, so measure it. Save a frame with **Save full-resolution calibration
+image to Desktop**, then (with FrED closed for `modes`):
+
+```bash
+python3 pixel_aspect.py modes --source 1 --horizontal 0.0207358   # resolutions the camera delivers
+python3 pixel_aspect.py circle ball.png --horizontal 0.0207358     # any round object, size not needed
+python3 pixel_aspect.py wire --vertical-image v.png --horizontal-image h.png --horizontal 0.0207358
+python3 pixel_aspect.py wire --horizontal-image h.png --reference-mm 0.94
+```
+
+The circle and two-image wire checks use only ratios, so they cancel the object's true
+size and most edge-detection bias. Keep the object in the same plane as the stick and
+do not change resolution, zoom, or focus between calibration and the run.
 
 ### Horizontal cut-end edges
 

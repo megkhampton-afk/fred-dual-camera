@@ -97,6 +97,39 @@ class CameraTests(unittest.TestCase):
         self.deliver(self.cameras[0],frame(),2)
         self.assertIsNone(Database.camera_samples[-1]['end_y_px'])
 
+    def test_vertical_scale_from_horizontal_is_persisted(self):
+        camera = self.cameras[1]
+        seen = []
+        camera.on_end_scale_changed = seen.append
+        camera.use_horizontal_scale()
+        self.assertEqual(camera.end_scale, 0.0)
+        camera.diameter_coefficient = 0.0207
+        camera.use_horizontal_scale()
+        self.assertEqual(camera.end_scale, 0.0207)
+        self.assertEqual(seen, [0.0207])
+        self.assertIn('1.0000', camera.end_status.text())
+        reloaded = FiberCamera(self.target, self.gui, camera.config, start_reader=False)
+        self.assertEqual(reloaded.end_scale, 0.0207)
+        self.assertEqual(FiberCamera(self.target, self.gui, self.cameras[0].config, start_reader=False).end_scale, 0.0)
+
+    def test_vertical_calibration_with_horizontal_wire(self):
+        camera = self.cameras[1]
+        camera.diameter_coefficient = 0.02
+        image = np.full((480, 640, 3), 255, dtype=np.uint8)
+        image[200:250, :] = 0
+        camera.calibrate_vertical(1.0)
+        for i in range(50):
+            self.deliver(camera, image, i * .1)
+        self.assertIsNone(camera.vertical_calibration)
+        self.assertAlmostEqual(camera.end_scale, 1.0 / 50, places=4)
+        self.assertEqual(Database.camera_samples, [])
+        self.assertAlmostEqual(Database.get_calibration_data('extruder_exit_vertical_mm_per_pixel'), 0.02, places=4)
+        camera.calibrate_vertical(1.0)
+        for i in range(50):
+            self.deliver(camera, np.full((480, 640, 3), 255, dtype=np.uint8), 10 + i * .1)
+        self.assertAlmostEqual(camera.end_scale, 0.02, places=4)
+        self.assertIn('failed', camera.end_status.text())
+
     def test_failure_of_second_camera_does_not_stop_first(self):
         self.deliver(self.cameras[1], None)
         self.deliver(self.cameras[0], frame())

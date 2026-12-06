@@ -148,6 +148,17 @@ class UserInterface():
                 control.valueChanged.connect(lambda value, a=attribute: setattr(camera, a, value))
                 row.addWidget(QLabel(label)); row.addWidget(control)
                 layout.addLayout(row)
+                if attribute == 'end_scale':
+                    camera.on_end_scale_changed = control.setValue
+            row = QHBoxLayout()
+            same = QPushButton('Vertical = horizontal mm/px')
+            same.setToolTip('Square-pixel assumption: copy this camera\'s horizontal calibration.')
+            same.clicked.connect(lambda checked=False: camera.use_horizontal_scale())
+            vertical = QPushButton('Calibrate vertical (wire laid horizontally)')
+            vertical.setToolTip('Uses the reference wire diameter above. Check the status line for vertical/horizontal.')
+            vertical.clicked.connect(lambda checked=False, r=reference: camera.calibrate_vertical(r.value()))
+            row.addWidget(same); row.addWidget(vertical)
+            layout.addLayout(row)
             layout.addWidget(QLabel('Tracks the top row with 3 adjacent white pixels. Use a dark background.'))
             camera.plot = self.Plot('Extruder exit width', 'Width (mm)')
             camera.plot.setpoint_line.set_visible(False)
