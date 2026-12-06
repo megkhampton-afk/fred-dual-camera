@@ -16,7 +16,7 @@ class EndTracker:
 
     def measure(self, frame, timestamp, left, right, threshold, dark, scale):
         result = dict.fromkeys(FIELDS)
-        result.update(end_detector='horizontal_sobel_v1', end_tracking_status='lost', vertical_mm_per_pixel=scale if scale > 0 else None,
+        result.update(end_detector='top_three_white_v1', end_tracking_status='lost', vertical_mm_per_pixel=scale if scale > 0 else None,
                       end_roi_left_percent=left, end_roi_right_percent=right,
                       end_threshold=threshold, end_dark_on_light=dark)
         if frame is None:
@@ -32,26 +32,14 @@ class EndTracker:
         if x1-x0<3:
             self.reset(); result['end_tracking_status']='invalid_roi'; return result
         gray=cv2.cvtColor(frame[:,x0:x1],cv2.COLOR_BGR2GRAY)
-        # Differentiate vertically to find horizontal boundaries in the original
-        # grayscale image, without the diameter pipeline's binary mask/Canny.
-        smooth=cv2.GaussianBlur(gray,(3,3),0)
-        gradient=cv2.Sobel(smooth,cv2.CV_32F,0,1,ksize=3,scale=1/8)
-        signed=-gradient if dark else gradient
-        score=np.median(signed,axis=1)
-        support=np.mean(signed>=max(1,threshold),axis=1)
-        candidates=np.flatnonzero((score>=max(1,threshold)) & (support>=.6))
-        candidates=candidates[(candidates>=3)&(candidates<h-3)]
-        if not len(candidates):
+        # Scan the original grayscale ROI from top to bottom. A candidate is
+        # the first row containing three adjacent pixels above the threshold.
+        white = gray >= threshold
+        three_wide = white[:, :-2] & white[:, 1:-1] & white[:, 2:]
+        rows = np.flatnonzero(np.any(three_wide, axis=1))
+        if not len(rows):
             self.reset(); return result
-        groups=np.split(candidates,np.flatnonzero(np.diff(candidates)>3)+1)
-        peaks=[]
-        for group in groups:
-            maximum=score[group].max()
-            peaks.append(int(group[np.flatnonzero(score[group]==maximum)[-1]]))
-        # Do not arbitrarily choose between multiple horizontal objects.
-        if len(peaks)!=1:
-            self.reset(); result['end_tracking_status']='ambiguous'; return result
-        y=float(peaks[0]); result['end_y_px']=y
+        y=float(rows[0]); result['end_y_px']=y
         if self.history and (timestamp<=self.history[-1][0] or timestamp-self.history[-1][0]>1.5
                              or abs(y-self.history[-1][1])>h*.15):
             self.reset()

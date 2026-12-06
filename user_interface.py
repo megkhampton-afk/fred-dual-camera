@@ -136,7 +136,7 @@ class UserInterface():
             for label, attribute, maximum, decimals in [
                 ('ROI left (%)', 'end_left', 100, 1),
                 ('ROI right (%)', 'end_right', 100, 1),
-                ('Horizontal edge strength (lower = more sensitive)', 'end_threshold', 255, 0),
+                ('White-pixel brightness threshold', 'end_threshold', 255, 0),
                 ('Vertical mm/pixel (0 = uncalibrated)', 'end_scale', 100, 6)]:
                 row = QHBoxLayout()
                 control = QDoubleSpinBox()
@@ -147,10 +147,7 @@ class UserInterface():
                 control.valueChanged.connect(lambda value, a=attribute: setattr(camera, a, value))
                 row.addWidget(QLabel(label)); row.addWidget(control)
                 layout.addLayout(row)
-            polarity = QCheckBox('Dark stick on light background')
-            polarity.setChecked(True)
-            polarity.toggled.connect(lambda checked: setattr(camera, 'end_dark', checked))
-            layout.addWidget(polarity)
+            layout.addWidget(QLabel('Tracks the top row with 3 adjacent white pixels. Use a dark background.'))
             camera.plot = self.Plot('Extruder exit width', 'Width (mm)')
             camera.plot.setpoint_line.set_visible(False)
             camera.plot.setpoint_line.set_label('_nolegend_')

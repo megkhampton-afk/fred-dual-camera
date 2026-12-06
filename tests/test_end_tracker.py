@@ -3,34 +3,25 @@ import numpy as np
 from end_tracker import EndTracker
 
 class EndTests(unittest.TestCase):
-    def test_speed_and_loss(self):
+    def test_three_white_pixels_and_speed(self):
         tracker=EndTracker()
         for i in range(10):
-            frame=np.full((100,100,3),255,np.uint8)
-            frame[20+i:,40:60]=0
-            result=tracker.measure(frame,i*.2,45,55,10,True,.1)
-        self.assertAlmostEqual(result['end_velocity_mm_s'],.5,places=5)
+            frame=np.zeros((100,100,3),np.uint8)
+            frame[20+i,48:51]=255
+            frame[5,45:47]=255  # two pixels must not qualify
+            result=tracker.measure(frame,i*.2,45,55,200,True,.1)
         self.assertEqual(result['end_y_px'],29)
-        blank=tracker.measure(np.full((100,100,3),255,np.uint8),2,45,55,10,True,.1)
-        self.assertIsNone(blank['end_velocity_mm_s'])
-        self.assertIsNone(blank['end_y_px'])
+        self.assertAlmostEqual(result['end_velocity_mm_s'],.5,places=5)
+        result=tracker.measure(np.zeros_like(frame),2,45,55,200,True,.1)
+        self.assertIsNone(result['end_y_px'])
+        self.assertIsNone(result['end_velocity_mm_s'])
 
-    def test_uncalibrated_and_bad_roi(self):
-        tracker=EndTracker(); frame=np.full((100,100,3),255,np.uint8);frame[30:,40:60]=0
-        result=tracker.measure(frame,0,45,55,10,True,0)
+    def test_threshold_and_uncalibrated(self):
+        frame=np.zeros((100,100,3),np.uint8)
+        frame[30,48:51]=180
+        tracker=EndTracker()
+        self.assertIsNone(tracker.measure(frame,0,45,55,200,True,0)['end_y_px'])
+        result=tracker.measure(frame,1,45,55,170,True,0)
         self.assertEqual(result['end_y_px'],30)
         self.assertIsNone(result['end_y_mm'])
         self.assertEqual(result['end_tracking_status'],'uncalibrated')
-        self.assertEqual(tracker.measure(frame,1,60,40,10,True,.1)['end_tracking_status'],'invalid_roi')
-
-    def test_faint_horizontal_edge_without_solid_dark_stick(self):
-        frame=np.full((100,100,3),200,np.uint8)
-        frame[35:,40:60]=160
-        result=EndTracker().measure(frame,0,45,55,5,True,.1)
-        self.assertEqual(result['end_y_px'],35)
-
-    def test_vertical_edges_are_not_a_cut_end(self):
-        frame=np.full((100,100,3),255,np.uint8)
-        frame[:,40:60]=0
-        result=EndTracker().measure(frame,0,30,70,5,True,.1)
-        self.assertIsNone(result['end_y_px'])

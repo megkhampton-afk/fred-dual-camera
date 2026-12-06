@@ -83,8 +83,8 @@ class CameraTests(unittest.TestCase):
         camera.track_end = True
         camera.end_scale = .1
         for i in range(8):
-            image = np.full((480,640,3),255,dtype=np.uint8)
-            image[100+i:,280:360] = 0
+            image = np.zeros((480,640,3),dtype=np.uint8)
+            image[100+i:,280:360] = 255
             self.deliver(camera,image,i*.2)
         row = Database.camera_samples[-1]
         self.assertEqual(row['end_y_px'],107)

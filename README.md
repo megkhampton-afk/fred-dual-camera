@@ -204,3 +204,16 @@ start at 10 and lower it for faint/translucent edges. Polarity still selects the
 light-to-dark or dark-to-light transition. The ROI should lie inside the stick width.
 Multiple horizontal boundaries report ambiguous rather than selecting one arbitrarily.
 The CSV `end_threshold` now records gradient strength for this detector version.
+
+### Current end detector: topmost three white pixels
+
+The current live tracker replaces Sobel/edge detection with a direct brightness test
+on the original grayscale image. It selects the topmost row inside the horizontal
+ROI containing at least THREE CONSECUTIVE pixels at or above the brightness threshold.
+Default threshold is 200 (0 black to 255 white). No dark/light polarity selection is
+used. Use a dark background and keep other bright objects outside the green strip.
+A bright background or reflection above the stick WILL be selected by this simple
+rule. Inspect the red line before recording. Lower the threshold if the white end
+is too dim; raise it to reject dimmer background. CSV end_detector identifies this
+algorithm as top_three_white_v1; end_threshold is absolute grayscale brightness.
+The legacy end_dark_on_light field is not used by this version.
