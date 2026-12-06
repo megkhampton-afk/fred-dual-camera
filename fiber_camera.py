@@ -1,3 +1,4 @@
+from end_tracker import EndTracker
 """Two independent camera readers; all image processing and Qt updates use the GUI thread."""
 import math
 import threading
@@ -76,6 +77,15 @@ class FiberCamera(QWidget):
         self.canny_lower, self.canny_upper, self.hough_threshold = 100, 250, 30
         self.calibration = None
         self.plot = None
+        self.end_tracker = EndTracker()
+        self.track_end = False
+        self.last_full_frame = None
+        self.end_left, self.end_right = 45.0, 55.0
+        self.end_threshold = 100
+        self.end_dark = True
+        self.end_scale = 0.0
+        self.end_image = QLabel('Enable cut-end tracking to see the full frame')
+        self.end_status = QLabel('Cut-end tracking off')
         self.reader = CameraReader(config['source'])
         if start_reader and config.get('enabled', True):
             self.reader.start()
@@ -142,11 +152,34 @@ class FiberCamera(QWidget):
         if packet is None:
             if time.monotonic() - self.last_received > 2:
                 self.status_label.setText('No recent frame â€” check camera connection')
+                self.last_full_frame = None
+                self.end_tracker.reset()
+                self.end_status.setText('Cut-end tracking: no recent frame')
+                self.end_image.setText('No recent frame')
                 self.raw_image.setText('No recent frame')
                 self.processed_image.setText('No recent frame')
             return
         self.last_received = time.monotonic()
         timestamp, unix_timestamp, frame = packet
+        self.last_full_frame = frame
+        tracking = None
+        if self.camera_id == 'extruder_exit' and self.track_end:
+            tracking = self.end_tracker.measure(frame, timestamp, self.end_left, self.end_right,
+                                                self.end_threshold, self.end_dark, self.end_scale)
+            self.end_status.setText(f"End: {tracking['end_tracking_status']} | y={tracking['end_y_px']} px | speed={tracking['end_velocity_mm_s']} mm/s")
+            if frame is not None:
+                preview = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                h,w=preview.shape[:2]
+                x0,x1=int(w*self.end_left/100),int(w*self.end_right/100)
+                cv2.rectangle(preview,(x0,0),(x1,h-1),(0,255,0),1)
+                if tracking['end_y_px'] is not None:
+                    y=int(tracking['end_y_px'])
+                    cv2.line(preview,(x0,y),(x1,y),(255,0,0),2)
+                self.show_image(self.end_image, preview, QImage.Format_RGB888)
+            else:
+                self.end_image.setText('No frame')
+        else:
+            self.end_tracker.reset()
         pixels, diameter = None, None
         status = 'camera_unavailable'
         if frame is not None:
@@ -182,7 +215,7 @@ class FiberCamera(QWidget):
         self.previous_time = timestamp
         Database.record_camera(self.config, timestamp, unix_timestamp, dt, pixels,
                                diameter, self.diameter_coefficient, status,
-                               self.target_diameter.value(), self.processing_settings())
+                               self.target_diameter.value(), self.processing_settings(), tracking)
         plot = self.gui.diameter_plot if self.camera_id == 'downstream' else self.plot
         if plot is not None:
             target = self.target_diameter.value() if self.camera_id == 'downstream' else float('nan')

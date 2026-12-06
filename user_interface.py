@@ -124,6 +124,33 @@ class UserInterface():
         calibrate.clicked.connect(lambda checked=False, c=camera, r=reference: c.calibrate(r.value()))
         layout.addWidget(calibrate)
         if camera.camera_id == 'extruder_exit':
+            tracking_toggle = QCheckBox('Track upper cut end (full frame)')
+            tracking_toggle.toggled.connect(lambda checked: setattr(camera, 'track_end', checked))
+            layout.addWidget(tracking_toggle)
+            snapshot = QPushButton('Save full-resolution calibration image to Desktop')
+            snapshot.clicked.connect(lambda: self.save_calibration_image(camera))
+            layout.addWidget(snapshot)
+            layout.addWidget(camera.end_image)
+            camera.end_status.setWordWrap(True)
+            layout.addWidget(camera.end_status)
+            for label, attribute, maximum, decimals in [
+                ('ROI left (%)', 'end_left', 100, 1),
+                ('ROI right (%)', 'end_right', 100, 1),
+                ('End brightness threshold', 'end_threshold', 255, 0),
+                ('Vertical mm/pixel (0 = uncalibrated)', 'end_scale', 100, 6)]:
+                row = QHBoxLayout()
+                control = QDoubleSpinBox()
+                control.setRange(0, maximum)
+                control.setDecimals(decimals)
+                control.setSingleStep(0.0001 if attribute == 'end_scale' else 1)
+                control.setValue(getattr(camera, attribute))
+                control.valueChanged.connect(lambda value, a=attribute: setattr(camera, a, value))
+                row.addWidget(QLabel(label)); row.addWidget(control)
+                layout.addLayout(row)
+            polarity = QCheckBox('Dark stick on light background')
+            polarity.setChecked(True)
+            polarity.toggled.connect(lambda checked: setattr(camera, 'end_dark', checked))
+            layout.addWidget(polarity)
             camera.plot = self.Plot('Extruder exit width', 'Width (mm)')
             camera.plot.setpoint_line.set_visible(False)
             camera.plot.setpoint_line.set_label('_nolegend_')
@@ -133,6 +160,23 @@ class UserInterface():
         else:
             layout.addWidget(QLabel('Bottom camera: diameter feedback source. History is shown on the left.'))
         return panel
+
+    def save_calibration_image(self, camera):
+        import cv2
+        from datetime import datetime
+        if camera.last_full_frame is None:
+            self.show_message('No image', 'Wait for a current camera frame.')
+            return
+        desktop = Path(QStandardPaths.writableLocation(QStandardPaths.DesktopLocation) or str(Path.home() / 'Desktop'))
+        try:
+            desktop.mkdir(parents=True, exist_ok=True)
+            path = desktop / ('extruder_calibration_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f') + '.png')
+            if not cv2.imwrite(str(path), camera.last_full_frame):
+                raise OSError('Image could not be saved.')
+        except (OSError, cv2.error) as error:
+            self.show_message('Snapshot failed', str(error))
+            return
+        self.show_message('Calibration image saved', str(path))
 
     def update_cameras(self):
         self.hardware_label.setText(self.hardware_status + "\n" + self.spooler_status)
@@ -432,6 +476,7 @@ class UserInterface():
         self.camera_feedback_enabled = not self.camera_feedback_enabled
         for camera in self.cameras:
             camera.previous_time = None
+            camera.end_tracker.reset()
         if self.camera_feedback_enabled:
             QMessageBox.information(self.app.activeWindow(), 
                 "Camera Feedback", "Camera feedback started.")

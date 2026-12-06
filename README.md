@@ -157,3 +157,40 @@ A discovered node can be a metadata node and legitimately fail capture. Separate
 do not prove both cameras work simultaneously; if both pass separately but not together,
 check USB power/bandwidth and simultaneous access. Paste the full output when asking
 for help. Do not change calibration to resolve a device-open failure.
+
+## Live upper-cut-end tracking (extruder-exit camera only)
+
+This runs inside the normal dashboard while hardware control operates. It uses the
+existing camera connection; do not run the standalone recorder simultaneously.
+It does not affect the bottom-camera detector or command motors/heater.
+
+1. Open the Extruder exit tab and enable **Track upper cut end (full frame)**.
+2. Adjust ROI left/right percentages so the green vertical strip sits INSIDE the
+   stick width, with clear background above its upper end. The full-height preview
+   is separate from the cropped width preview. Scroll down if controls are offscreen.
+3. Select dark-on-light or light-on-dark and adjust the brightness threshold until
+   the red horizontal line follows the actual upper end. It must visibly match the
+   physical end; a tracking status of ok is not a metrology guarantee. Transparent
+   glue or glare may require different lighting. No boundary means missing data.
+4. Enter independently calibrated **vertical mm/pixel**. Divide a known vertical
+   distance at the stick plane by its pixel separation in an image at the SAME
+   capture resolution. Do not use screen-preview pixels or sensor pixel pitch.
+   Zero still records pixel position but leaves physical position/velocity blank.
+   Tracking settings must be entered each launch and are included in the CSV.
+5. Click **Start / stop camera recording** before the trial. Confirm the red line
+   moves with the end and the numeric y position changes. Stop recording afterward
+   and export before closing, as usual. Both CSV files save to Desktop.
+
+`NAME_cameras.csv` now includes `end_y_px` (full-frame coordinate, zero at the top,
+positive downward), `end_y_mm` (same origin), `end_velocity_mm_s` (positive downward),
+`end_tracking_status`, vertical calibration, ROI, threshold, polarity, and image size.
+These fields are populated only for extruder-exit samples with tracking enabled.
+The old `position_mm` field remains the fixed station location, not the moving end.
+
+Velocity fits up to 15 observations, requiring five samples spanning at least 0.5 s.
+Camera processing remains approximately 5 Hz, independent of graph redraws; receipt
+intervals are exported. Large jumps, gaps over 1.5 s, loss, or changed tracking settings
+reset the fit. Fast motion may not be resolvable at this rate. Verify against known
+motion before using estimates for model fitting. Exported positions allow offline
+refitting even if speed is missing. This version does not save video; inspect the
+live overlay and a short exported test before committing to a full experiment.

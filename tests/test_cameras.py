@@ -78,6 +78,25 @@ class CameraTests(unittest.TestCase):
         self.assertTrue(all(r['diameter_mm'] is None for r in Database.camera_samples))
         self.assertEqual(Database.diameter_readings, [])
 
+    def test_live_cut_end_is_exported_only_for_extruder_camera(self):
+        camera = self.cameras[1]
+        camera.track_end = True
+        camera.end_scale = .1
+        for i in range(8):
+            image = np.full((480,640,3),255,dtype=np.uint8)
+            image[100+i:,280:360] = 0
+            self.deliver(camera,image,i*.2)
+        row = Database.camera_samples[-1]
+        self.assertEqual(row['end_y_px'],107)
+        self.assertAlmostEqual(row['end_velocity_mm_s'],.5,places=5)
+        path = Path(self.directory.name) / 'tracking.csv'
+        Database.export_camera_csv(path)
+        with path.open() as file:
+            exported = list(csv.DictReader(file))
+        self.assertEqual(float(exported[-1]['end_y_px']),107)
+        self.deliver(self.cameras[0],frame(),2)
+        self.assertIsNone(Database.camera_samples[-1]['end_y_px'])
+
     def test_failure_of_second_camera_does_not_stop_first(self):
         self.deliver(self.cameras[1], None)
         self.deliver(self.cameras[0], frame())

@@ -1,3 +1,4 @@
+from end_tracker import FIELDS as END_FIELDS
 import yaml
 import csv
 import json
@@ -20,8 +21,9 @@ class Database():
 
     @classmethod
     def record_camera(cls, config, timestamp, unix_timestamp, dt, pixels, diameter,
-                      coefficient, status, target, settings):
+                      coefficient, status, target, settings, tracking=None):
         cls.camera_samples.append({
+            **{field: (tracking or {}).get(field) for field in END_FIELDS},
             'run_id': cls.run_id, 'run_started_utc': cls.run_started_utc,
             'camera_id': config['id'], 'camera_label': config['label'],
             'camera_source': config['source'], 'position_mm': config.get('position_mm'),
@@ -44,7 +46,7 @@ class Database():
         fields = ['run_id', 'run_started_utc', 'camera_id', 'camera_label',
                   'camera_source', 'position_mm', 'timestamp_s', 'frame_received_unix_s',
                   'dt_s', 'width_px', 'diameter_mm', 'mm_per_pixel', 'status',
-                  'target_diameter_mm', 'processing_settings']
+                  'target_diameter_mm', 'processing_settings'] + END_FIELDS
         with open(filename, 'w', newline='', encoding='utf-8') as file:
             writer = csv.DictWriter(file, fieldnames=fields)
             writer.writeheader()
