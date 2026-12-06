@@ -136,7 +136,7 @@ class UserInterface():
             for label, attribute, maximum, decimals in [
                 ('ROI left (%)', 'end_left', 100, 1),
                 ('ROI right (%)', 'end_right', 100, 1),
-                ('End brightness threshold', 'end_threshold', 255, 0),
+                ('Horizontal edge strength (lower = more sensitive)', 'end_threshold', 255, 0),
                 ('Vertical mm/pixel (0 = uncalibrated)', 'end_scale', 100, 6)]:
                 row = QHBoxLayout()
                 control = QDoubleSpinBox()

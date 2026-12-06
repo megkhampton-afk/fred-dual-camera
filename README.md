@@ -194,3 +194,13 @@ reset the fit. Fast motion may not be resolvable at this rate. Verify against kn
 motion before using estimates for model fitting. Exported positions allow offline
 refitting even if speed is missing. This version does not save video; inspect the
 live overlay and a short exported test before committing to a full experiment.
+
+### Horizontal cut-end edges
+
+The live cut-end tracker now uses vertical Sobel gradients on the original grayscale
+frame to locate horizontal edges. It does not reuse the diameter binary mask or Canny
+image. **Horizontal edge strength** replaces the old absolute-brightness threshold;
+start at 10 and lower it for faint/translucent edges. Polarity still selects the
+light-to-dark or dark-to-light transition. The ROI should lie inside the stick width.
+Multiple horizontal boundaries report ambiguous rather than selecting one arbitrarily.
+The CSV `end_threshold` now records gradient strength for this detector version.

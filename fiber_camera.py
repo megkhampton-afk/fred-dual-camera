@@ -81,7 +81,7 @@ class FiberCamera(QWidget):
         self.track_end = False
         self.last_full_frame = None
         self.end_left, self.end_right = 45.0, 55.0
-        self.end_threshold = 100
+        self.end_threshold = 10
         self.end_dark = True
         self.end_scale = 0.0
         self.end_image = QLabel('Enable cut-end tracking to see the full frame')
