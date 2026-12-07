@@ -96,7 +96,8 @@ class FiberCamera(QWidget):
         if start_reader and config.get('enabled', True):
             self.reader.start()
 
-    def get_edges(self, frame):
+    def filter_gray(self, frame):
+        """Grayscale plus the enabled erode/dilate/blur; size and pixel coordinates are unchanged."""
         gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
         kernel = np.ones((5, 5), np.uint8)
         if self.erode_enabled:
@@ -105,6 +106,10 @@ class FiberCamera(QWidget):
             gray = cv2.dilate(gray, kernel, iterations=2)
         if self.gaussian_enabled:
             gray = cv2.GaussianBlur(gray, (5, 5), 0)
+        return gray
+
+    def get_edges(self, frame):
+        gray = self.filter_gray(frame)
         binary = cv2.threshold(gray, 100, 255, cv2.THRESH_BINARY)[1] if self.binary_enabled else gray.copy()
         # Restore the original fixed detection settings for the bottom camera.
         lower, upper = (100, 250) if self.camera_id == 'downstream' else (self.canny_lower, self.canny_upper)
@@ -176,11 +181,13 @@ class FiberCamera(QWidget):
             return
         tracking = None
         if self.camera_id == 'extruder_exit' and self.track_end:
-            tracking = self.end_tracker.measure(frame, timestamp, self.end_left, self.end_right,
+            # Search the full, uncropped frame after the same filters as the diameter image.
+            filtered = None if frame is None else self.filter_gray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            tracking = self.end_tracker.measure(filtered, timestamp, self.end_left, self.end_right,
                                                 self.end_threshold, self.end_dark, self.end_scale, self.end_max_speed)
             self.end_status.setText(f"End: {tracking['end_tracking_status']} | y={tracking['end_y_px']} px | speed={tracking['end_velocity_mm_s']} mm/s")
-            if frame is not None:
-                preview = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            if filtered is not None:
+                preview = cv2.cvtColor(filtered, cv2.COLOR_GRAY2RGB)
                 h,w=preview.shape[:2]
                 x0,x1=int(w*self.end_left/100),int(w*self.end_right/100)
                 cv2.rectangle(preview,(x0,0),(x1,h-1),(0,255,0),1)

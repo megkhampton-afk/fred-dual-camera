@@ -235,7 +235,10 @@ The CSV `end_threshold` now records gradient strength for this detector version.
 ### Current end detector: topmost three white pixels
 
 The current live tracker replaces Sobel/edge detection with a direct brightness test
-on the original grayscale image. It selects the topmost row inside the horizontal
+on the full, uncropped grayscale frame AFTER this camera's enabled Erode, Dilate and
+Gaussian blur filters (the same filters as the diameter image; the diameter binary
+threshold and half-height crop are not applied). Coordinates are unchanged by these
+filters. The end-tracking preview shows this filtered image. It selects the topmost row inside the horizontal
 ROI containing at least THREE CONSECUTIVE pixels at or above the brightness threshold.
 Default threshold is 200 (0 black to 255 white). No dark/light polarity selection is
 used. Use a dark background and keep other bright objects outside the green strip.

@@ -87,15 +87,32 @@ class CameraTests(unittest.TestCase):
             image[100+i:,280:360] = 255
             self.deliver(camera,image,i*.2)
         row = Database.camera_samples[-1]
-        self.assertEqual(row['end_y_px'],107)
+        # Default Gaussian blur puts the 200 crossing one row below the 255 edge at 107.
+        self.assertEqual(row['end_y_px'],108)
         self.assertAlmostEqual(row['end_velocity_mm_s'],.5,places=5)
         path = Path(self.directory.name) / 'tracking.csv'
         Database.export_camera_csv(path)
         with path.open() as file:
             exported = list(csv.DictReader(file))
-        self.assertEqual(float(exported[-1]['end_y_px']),107)
+        self.assertEqual(float(exported[-1]['end_y_px']),108)
         self.deliver(self.cameras[0],frame(),2)
         self.assertIsNone(Database.camera_samples[-1]['end_y_px'])
+
+    def test_cut_end_search_uses_filtered_frame(self):
+        camera = self.cameras[1]
+        camera.track_end = True
+        image = np.zeros((480,640,3),dtype=np.uint8)
+        image[150:,280:360] = 255
+        image[50:53,300:303] = 255  # small glare speck above the real end
+        for i in range(3):
+            self.deliver(camera,image,i*.2)
+        # Erode/dilate removes the speck; blur moves the 200 crossing one row into the end.
+        self.assertEqual(Database.camera_samples[-1]['end_y_px'],151)
+        camera.erode_enabled = camera.dilate_enabled = camera.gaussian_enabled = False
+        camera.end_tracker.reset()
+        for i in range(3):
+            self.deliver(camera,image,1+i*.2)
+        self.assertEqual(Database.camera_samples[-1]['end_y_px'],50)
 
     def test_vertical_scale_from_horizontal_is_persisted(self):
         camera = self.cameras[1]
