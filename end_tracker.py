@@ -17,7 +17,7 @@ class EndTracker:
 
     def measure(self, frame, timestamp, left, right, threshold, dark, scale, max_speed=20.0, margin=5):
         result = dict.fromkeys(FIELDS)
-        result.update(end_max_speed_px_s=max_speed, end_boundary_margin_px=margin, end_detector='top_three_white_filtered_v2', end_tracking_status='lost', vertical_mm_per_pixel=scale if scale > 0 else None,
+        result.update(end_max_speed_px_s=max_speed, end_boundary_margin_px=margin, end_detector='top_three_white_processed_v3', end_tracking_status='lost', vertical_mm_per_pixel=scale if scale > 0 else None,
                       end_roi_left_percent=left, end_roi_right_percent=right,
                       end_threshold=threshold, end_dark_on_light=dark)
         if frame is None:

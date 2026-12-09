@@ -87,14 +87,14 @@ class CameraTests(unittest.TestCase):
             image[100+i:,280:360] = 255
             self.deliver(camera,image,i*.2)
         row = Database.camera_samples[-1]
-        # Default Gaussian blur puts the 200 crossing one row below the 255 edge at 107.
-        self.assertEqual(row['end_y_px'],108)
+        # Default binary threshold (100) after blur restores the true edge row.
+        self.assertEqual(row['end_y_px'],107)
         self.assertAlmostEqual(row['end_velocity_mm_s'],.5,places=5)
         path = Path(self.directory.name) / 'tracking.csv'
         Database.export_camera_csv(path)
         with path.open() as file:
             exported = list(csv.DictReader(file))
-        self.assertEqual(float(exported[-1]['end_y_px']),108)
+        self.assertEqual(float(exported[-1]['end_y_px']),107)
         self.deliver(self.cameras[0],frame(),2)
         self.assertIsNone(Database.camera_samples[-1]['end_y_px'])
 
@@ -106,13 +106,47 @@ class CameraTests(unittest.TestCase):
         image[50:53,300:303] = 255  # small glare speck above the real end
         for i in range(3):
             self.deliver(camera,image,i*.2)
-        # Erode/dilate removes the speck; blur moves the 200 crossing one row into the end.
-        self.assertEqual(Database.camera_samples[-1]['end_y_px'],151)
+        # Erode/dilate removes the speck; blur then binary threshold keeps the true end row.
+        self.assertEqual(Database.camera_samples[-1]['end_y_px'],150)
         camera.erode_enabled = camera.dilate_enabled = camera.gaussian_enabled = False
         camera.end_tracker.reset()
         for i in range(3):
             self.deliver(camera,image,1+i*.2)
         self.assertEqual(Database.camera_samples[-1]['end_y_px'],50)
+
+    def test_cut_end_detector_and_preview_use_processed_image(self):
+        camera = self.cameras[1]
+        image = np.zeros((480,640,3),dtype=np.uint8)
+        image[60:,280:360] = 140  # dim stick: below the 200 end threshold
+        image[200:,280:360] = 255
+        camera.erode_enabled = camera.dilate_enabled = camera.gaussian_enabled = False
+        camera.binary_enabled = True
+        seen = []
+        measure = camera.end_tracker.measure
+        def spy(filtered, *args):
+            seen.append(filtered.copy())
+            return measure(filtered, *args)
+        shown = []
+        with patch.object(camera.end_tracker, 'measure', side_effect=spy), \
+             patch.object(FiberCamera, 'show_image', side_effect=lambda label, f, fmt: shown.append((label, f.copy()))):
+            for i in range(3):
+                self.deliver(camera,image,i*.2)
+            # Binary threshold (100) lifts the dim stick to 255, so its real top is found.
+            self.assertEqual(Database.camera_samples[-1]['end_y_px'],60)
+            self.assertTrue(set(np.unique(seen[-1])) <= {0, 255})
+            processed = [f for label, f in shown if label is camera.processed_image][-1]
+            preview = [f for label, f in shown if label is camera.end_image][-1]
+            np.testing.assert_array_equal(seen[-1][120:360], processed)
+            np.testing.assert_array_equal(preview[300, 320], [255, 255, 255])
+            self.assertEqual(preview[60, 300].tolist(), [255, 0, 0])  # red detection line
+            camera.binary_enabled = False
+            camera.erode_enabled = True
+            camera.end_tracker.reset()
+            for i in range(3):
+                self.deliver(camera,image,1+i*.2)
+            # Without binary the dim stick stays below 200; erosion pulls the bright top down 4 rows.
+            self.assertIn(140, np.unique(seen[-1]))
+            self.assertEqual(Database.camera_samples[-1]['end_y_px'],204)
 
     def test_vertical_scale_from_horizontal_is_persisted(self):
         camera = self.cameras[1]
