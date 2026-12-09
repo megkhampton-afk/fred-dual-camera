@@ -152,6 +152,30 @@ Turn on **Auto diameter control** to let the spool speed follow the target diame
 Every 0.5 s a row is logged to the **LIVE MODEL DATA** section of the CSV export, so each run can be re-analyzed on the model comparison page (docs/index.html).
 
 Model constants, camera distance, trim gain and rate limit are on the **Advanced** tab and are saved with the calibration data. In simulation with the true η off by 25%, the diameter settled within ±5% of the target in about 47 s and finished within 0.1% (tests/test_live_model.py).
+## Running a trial
+
+1. On the **Run** tab, set the temperature, extruder speed, target diameter and spool mode
+   (manual setpoint, or **Auto diameter control**), and type an export name.
+2. Click **Start run**. Both cameras start recording and the heater heats to the setpoint
+   at once. The panel and header show **Heating (xx °C / yy °C)**. The extruder stepper and
+   the spool stay off until the measured temperature is within 20 °C of the setpoint, then
+   both start and the phase changes to **Running**.
+3. **Pause run** stops the extruder, spool and recording; the heater keeps its setpoint and
+   recorded data is kept. **Resume run** continues recording into the same dataset and
+   restarts the extruder and spool once the temperature is again within 20 °C. The auto
+   diameter controller keeps its trim and waits for new fiber before its next correction.
+4. Auto-stop arms once both cameras have measured the fiber after the run reaches Running
+   (thread the fiber first). If either camera then has no valid diameter for 5 s, the run
+   stops. The rule and the 5 s limit are `cameras_that_stop_the_run` and
+   `LOST_DETECTION_S` in `run_control.py`.
+5. **Stop run**, or an auto-stop, turns off the heater, extruder, spool and recording, then
+   asks whether to save. **Save data** writes `NAME.csv` and `NAME_cameras.csv` to the
+   Desktop. **Close without saving** leaves the data in memory, so **Export CSV** still works
+   until the app closes.
+
+The individual spool, heater + extruder and recording buttons are on the **Advanced** tab
+under **Manual control**. They are locked while a run is active.
+
 ## Validation
 
 ```bash

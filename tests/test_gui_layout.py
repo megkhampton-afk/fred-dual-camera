@@ -5,16 +5,18 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import numpy as np
 from PyQt5.QtCore import QPoint, QPointF, Qt
 from PyQt5.QtGui import QWheelEvent
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QCheckBox, QDoubleSpinBox, QSlider
+from PyQt5.QtWidgets import QApplication, QCheckBox, QDialog, QDoubleSpinBox, QSlider
 from database import Database
+import main
 from fiber_camera import CameraReader, FiberCamera
 from camera_config import load_cameras
 from live_model import LiveSignals, SETTINGS, estimate
+from run_control import HEATING, IDLE, PAUSED, RUNNING, STOPPED
 
 APP = QApplication.instance() or QApplication([])
 
@@ -27,7 +29,7 @@ def wheel(widget, steps=3):
     APP.processEvents()
 
 
-class GuiTests(unittest.TestCase):
+class GuiFixture(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.root_patch = patch.object(Database, 'root', Path(self.directory.name))
@@ -46,6 +48,8 @@ class GuiTests(unittest.TestCase):
         self.root_patch.stop()
         self.directory.cleanup()
 
+
+class GuiTests(GuiFixture):
     def test_run_and_advanced_tabs(self):
         tabs = self.ui.main_tabs
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ['Run', 'Advanced'])
@@ -176,6 +180,206 @@ class GuiTests(unittest.TestCase):
         bar.setValue(0)
         wheel(self.ui.camera_tabs.widget(0).findChildren(QDoubleSpinBox)[0], -3)
         self.assertGreater(bar.value(), 0)
+
+
+class RunWorkflowTests(GuiFixture):
+    """One-button run: buttons, phases, flags for the hardware thread, and the stop popup."""
+    def setUp(self):
+        super().setUp()
+        from user_interface import RunStoppedDialog
+        self.dialog_class = RunStoppedDialog
+        self.ui.hardware_ready = True
+        self.shown = []
+
+    def set_temperature(self, value):
+        self.ui.measured_temperature = (Database.elapsed(), value)
+
+    def patch_dialog(self, result, name=None):
+        def exec_(dialog):
+            self.shown.append(dialog.message.text())
+            if name is not None:
+                dialog.name.setText(name)
+            return result
+        return patch.object(self.dialog_class, 'exec_', exec_)
+
+    def start_running(self):
+        self.set_temperature(self.ui.target_temperature.value())
+        self.ui.run_button.click()
+        self.assertEqual(self.ui.run_control.state, RUNNING)
+
+    def visible(self, widget):
+        return not widget.isHidden()
+
+    def test_run_card_is_on_top_of_the_run_tab(self):
+        run_tab, advanced = self.ui.main_tabs.widget(0), self.ui.main_tabs.widget(1)
+        for widget in (self.ui.run_button, self.ui.pause_button, self.ui.stop_run_button, self.ui.run_phase):
+            self.assertTrue(run_tab.isAncestorOf(widget))
+        for widget in (self.ui.spool_button, self.ui.heater_button, self.ui.recording_button):
+            self.assertTrue(advanced.isAncestorOf(widget))
+        layout = self.ui.run_tab.widget().layout()
+        self.assertTrue(layout.itemAt(0).widget().isAncestorOf(self.ui.run_button))
+        self.assertEqual(self.ui.run_control.state, IDLE)
+        self.assertEqual(self.ui.run_button.text(), 'Start run')
+        self.assertEqual(self.ui.run_button.property('variant'), 'primary')
+        self.assertTrue(self.visible(self.ui.run_button))
+        self.assertFalse(self.visible(self.ui.pause_button))
+        self.assertFalse(self.visible(self.ui.stop_run_button))
+        self.assertEqual(self.ui.run_phase.text(), 'Ready')
+        self.assertEqual(self.ui.run_pill.text(), 'Run idle')
+
+    def test_start_heats_then_runs_within_20_c(self):
+        self.set_temperature(30.0)
+        self.ui.run_button.click()
+        ui = self.ui
+        self.assertEqual(ui.run_control.state, HEATING)
+        self.assertEqual(ui.run_phase.text(), 'Heating (30 °C / 95 °C)')
+        self.assertEqual(ui.run_pill.text(), 'Heating 30/95 °C')
+        self.assertTrue(ui.heater_enabled and ui.camera_feedback_enabled)
+        self.assertFalse(ui.extruder_enabled or ui.dc_motor_close_loop_enabled or ui.device_started)
+        self.assertEqual(ui.recording_pill.text(), 'Recording')
+        self.assertFalse(self.visible(ui.run_button))
+        self.assertTrue(self.visible(ui.pause_button) and self.visible(ui.stop_run_button))
+        self.assertEqual(ui.pause_button.text(), 'Pause run')
+        for widget in (ui.spool_button, ui.heater_button, ui.recording_button, ui.heater_open_loop_button,
+                       ui.dc_motor_open_loop_button):
+            self.assertFalse(widget.isEnabled())
+        self.set_temperature(74.0)
+        ui.update_run()
+        self.assertEqual(ui.run_control.state, HEATING)
+        self.set_temperature(75.0)
+        ui.update_run()
+        self.assertEqual(ui.run_control.state, RUNNING)
+        self.assertEqual(ui.run_phase.text(), 'Running')
+        self.assertEqual(ui.run_pill.text(), 'Running')
+        self.assertTrue(ui.extruder_enabled and ui.dc_motor_close_loop_enabled and ui.heater_enabled)
+        self.assertEqual(ui.spool_button.text(), 'Stop spool')
+
+    def test_stale_temperature_does_not_open_the_gate(self):
+        self.ui.measured_temperature = (Database.elapsed() - 10, 95.0)
+        self.ui.run_button.click()
+        self.assertEqual(self.ui.run_control.state, HEATING)
+
+    def test_auto_mode_is_kept_and_controller_resumed(self):
+        self.ui.auto_control_toggle.setChecked(True)
+        self.ui.diameter_control.trim = 1.2
+        self.start_running()
+        self.assertTrue(self.ui.diameter_control_enabled)
+        self.assertEqual(self.ui.diameter_control.trim, 1.2)
+        self.assertAlmostEqual(self.ui.diameter_control.last_time, Database.elapsed(), delta=1.0)
+
+    def test_pause_and_resume(self):
+        self.start_running()
+        ui = self.ui
+        ui.pause_button.click()
+        self.assertEqual(ui.run_control.state, PAUSED)
+        self.assertEqual(ui.pause_button.text(), 'Resume run')
+        self.assertEqual(ui.pause_button.property('variant'), 'primary')
+        self.assertEqual(ui.run_pill.text(), 'Paused')
+        self.assertTrue(ui.heater_enabled)
+        self.assertFalse(ui.extruder_enabled or ui.dc_motor_close_loop_enabled or ui.camera_feedback_enabled)
+        fan, spooler, extruder = MagicMock(), MagicMock(), MagicMock()
+        main.control_step(ui, fan, spooler, extruder, 1.0)
+        extruder.temperature_control_loop.assert_called_once()
+        extruder.stepper_control_loop.assert_not_called()
+        spooler.hold_stopped.assert_called_once()
+        self.set_temperature(40.0)
+        ui.pause_button.click()
+        self.assertEqual(ui.run_control.state, HEATING)
+        self.assertTrue(ui.camera_feedback_enabled)
+        self.assertFalse(ui.extruder_enabled)
+        self.assertEqual(ui.pause_button.text(), 'Pause run')
+        self.set_temperature(95.0)
+        ui.update_run()
+        self.assertEqual(ui.run_control.state, RUNNING)
+        self.assertTrue(ui.extruder_enabled and ui.dc_motor_close_loop_enabled)
+
+    def test_manual_stop_turns_heater_off_and_saves(self):
+        self.start_running()
+        with self.patch_dialog(QDialog.Accepted, 'trial_7'), \
+                patch.object(self.ui, 'set_download_csv') as export:
+            self.ui.stop_run_button.click()
+        self.assertEqual(self.shown, ['Run stopped'])
+        export.assert_called_once_with()
+        self.assertEqual(self.ui.csv_filename.text(), 'trial_7')
+        ui = self.ui
+        self.assertEqual(ui.run_control.state, STOPPED)
+        self.assertFalse(ui.heater_enabled or ui.device_started or ui.heater_open_loop_enabled)
+        self.assertFalse(ui.extruder_enabled or ui.dc_motor_close_loop_enabled or ui.camera_feedback_enabled)
+        self.assertTrue(self.visible(ui.run_button))
+        self.assertFalse(self.visible(ui.stop_run_button))
+        self.assertEqual(ui.run_phase.text(), 'Run stopped')
+        self.assertTrue(ui.spool_button.isEnabled())
+        extruder = MagicMock()
+        main.control_step(ui, MagicMock(), MagicMock(), extruder, 1.0)
+        extruder.heater_off.assert_called_once()
+        extruder.temperature_control_loop.assert_not_called()
+
+    def test_save_writes_csv_through_export(self):
+        self.start_running()
+        desktop = Path(self.directory.name) / 'Desktop'
+        with self.patch_dialog(QDialog.Accepted, 'trial_csv'), \
+                patch('user_interface.QStandardPaths.writableLocation', return_value=str(desktop)), \
+                patch('user_interface.QMessageBox.information') as information:
+            self.ui.stop_run_button.click()
+        self.assertTrue((desktop / 'trial_csv.csv').exists())
+        self.assertTrue((desktop / 'trial_csv_cameras.csv').exists())
+        self.assertEqual(information.call_args.args[1], 'Export complete')
+
+    def test_lost_detection_stops_and_offers_save(self):
+        self.start_running()
+        ui, clock = self.ui, [Database.elapsed()]
+        ui.run_control.clock = lambda: clock[0]
+        for i in range(8):
+            clock[0] += 0.5
+            ui.live.add('d1', clock[0], 10.9)
+            ui.live.add('d2', clock[0], 0.4)
+            ui.update_run()
+        self.assertTrue(ui.run_control.armed)
+        last_d2 = clock[0]
+        with self.patch_dialog(QDialog.Rejected), patch.object(ui, 'set_download_csv') as export:
+            for _ in range(19):         # up to 4.75 s without a bottom-camera diameter
+                clock[0] += 0.25
+                ui.live.add('d1', clock[0], 10.9)
+                ui.update_run()
+            self.assertEqual(ui.run_control.state, RUNNING)
+            clock[0] = last_d2 + 5.0
+            ui.update_run()
+        self.assertEqual(self.shown, ['Run stopped: Bottom camera lost the fiber for 5 s'])
+        export.assert_not_called()
+        self.assertEqual(ui.run_control.state, STOPPED)
+        self.assertFalse(ui.heater_enabled or ui.extruder_enabled or ui.dc_motor_close_loop_enabled)
+        self.assertIn('Bottom camera lost the fiber', ui.run_detail.text())
+
+    def test_start_requires_hardware(self):
+        self.ui.hardware_ready = False
+        with patch('user_interface.QMessageBox.information') as information:
+            self.ui.run_button.click()
+        information.assert_called_once()
+        self.assertEqual(self.ui.run_control.state, IDLE)
+        self.assertFalse(self.ui.heater_enabled)
+
+    def test_manual_heater_button_toggles(self):
+        self.ui.heater_button.click()
+        self.assertTrue(self.ui.device_started)
+        self.assertEqual(self.ui.heater_button.text(), 'Stop heater + extruder')
+        self.ui.heater_button.click()
+        self.assertFalse(self.ui.device_started)
+        self.assertEqual(self.ui.heater_button.text(), 'Start heater + extruder')
+
+    def test_wheel_guard_covers_run_tab(self):
+        self.ui.window.resize(1400, 900)
+        self.ui.window.show()
+        self.ui.main_tabs.setCurrentIndex(0)
+        APP.processEvents()
+        for widget in (self.ui.target_temperature, self.ui.extrusion_motor_speed, self.ui.target_diameter,
+                       self.ui.motor_setpoint):
+            self.assertEqual(widget.focusPolicy(), Qt.StrongFocus)
+            before = widget.value()
+            widget.setFocus()
+            APP.processEvents()
+            wheel(widget, 3)
+            wheel(widget, -3)
+            self.assertEqual(widget.value(), before)
 
 
 class CameraLiveFeedTests(unittest.TestCase):

@@ -21,6 +21,7 @@ class Heater:
         GPIO.setup(self.heater_pin, GPIO.OUT)
         self.pwm = GPIO.PWM(self.heater_pin, 1)  # 1Hz frequency
         self.pwm.start(0)
+        self.duty_cycle = 0.0
 
     def set_duty_cycle(self, duty_cycle: float) -> None:
         """Set the duty cycle of the heater PWM"""
@@ -29,6 +30,7 @@ class Heater:
         elif duty_cycle > 100:
             duty_cycle = 100
         self.pwm.ChangeDutyCycle(duty_cycle)
+        self.duty_cycle = duty_cycle
     
     def stop(self) -> None:
         """Stop the Heater PWM"""
@@ -165,6 +167,15 @@ class Extruder:
         self.previous_time = 0.0
         self.pid = PID(kp=0.0, ki=0.0, kd=0.0, dt=Extruder.SAMPLE_TIME, output_limits=(Extruder.MIN_OUTPUT, Extruder.MAX_OUTPUT), tau=0.0)
         self.lpf = LowPassFilter(tau=Extruder.SAMPLE_TIME*5, dt=Extruder.SAMPLE_TIME)
+        self.filter_seeded = False
+
+    def filter_temperature(self, temperature: float, dt: float) -> float:
+        """Low-pass filter seeded with the first reading. Ramping up from 0 C would pass through the
+        run's temperature band on the way and start the extruder early."""
+        if not self.filter_seeded:
+            self.lpf.y = temperature
+            self.filter_seeded = True
+        return self.lpf.update_dynamic(temperature, dt)
 
     def stepper_control_loop(self, current_time: float) -> None:
         """Control stepper motor speed"""
@@ -194,7 +205,8 @@ class Extruder:
             self.previous_time = current_time
 
             temperature = self.thermistor.get_temperature()
-            temperature_filtered = self.lpf.update_dynamic(temperature, dt)
+            temperature_filtered = self.filter_temperature(temperature, dt)
+            self.gui.measured_temperature = (current_time, temperature_filtered)
             
             # pid_output = self.pid.update(target_temperature, temperature, dt, kp, ki, kd)
             pid_output = self.pid.update(target_temperature, temperature_filtered, dt, kp, ki, kd)
@@ -233,7 +245,8 @@ class Extruder:
             self.previous_time = current_time
 
             temperature = self.thermistor.get_temperature()
-            temperature_filtered = self.lpf.update_dynamic(temperature, dt)
+            temperature_filtered = self.filter_temperature(temperature, dt)
+            self.gui.measured_temperature = (current_time, temperature_filtered)
 
             pwm_value = max(Extruder.MIN_OUTPUT, pwm_value)
             pwm_value = min(Extruder.MAX_OUTPUT, pwm_value)
@@ -255,6 +268,16 @@ class Extruder:
             print(f"Error in temperature open loop control: {e}")
             self.gui.show_message("Error", "Error in temperature open loop control")
     
+    def heater_off(self) -> None:
+        """Hold the heater at 0% and clear the PID so a later start does not inherit the old integral."""
+        if self.heater.duty_cycle != 0:
+            self.heater.set_duty_cycle(0)
+        self.pid.reset()
+
+    def stop_stepper(self) -> None:
+        """Hold the stepper still (set_speed ignores repeated zero commands)."""
+        self.stepper_motor.set_speed(0)
+
     def stop(self) -> None:
         """Stop the extruder components"""
         self.heater.stop()
