@@ -20,6 +20,8 @@ class Spooler:
     DIAMETER_PREFORM = 7
     DIAMETER_SPOOL = 15.2
     LIVE_LOG_INTERVAL = 0.5
+    # Class default keeps stub Spoolers built with __new__ working; __init__ and hold_stopped set it.
+    restart_pending = False
 
     def __init__(self, gui: UserInterface) -> None:
         self.gui = gui
@@ -47,6 +49,7 @@ class Spooler:
         self.previous_error_motor = 0.0
         self.duty_cycle = 0.0
         self.last_live_log = -1.0
+        self.restart_pending = True
 
     def initialize_encoder(self) -> None:
         """Initialize the encoder and SPI"""
@@ -107,6 +110,7 @@ class Spooler:
         """With no spool mode running, keep the motor at 0% instead of the last commanded duty."""
         if self.duty_cycle != 0:
             self.update_duty_cycle(0)
+        self.restart_pending = True
 
     def get_average_diameter(self) -> float:
         """Get the average diameter of the fiber"""
@@ -133,6 +137,15 @@ class Spooler:
             return
             
         try:
+            if self.restart_pending:
+                # First sample after a stop: measure from now, so the stopped time is neither
+                # integrated by the PID nor averaged into the first RPM reading.
+                self.restart_pending = False
+                self.previous_position = self.read_encoder()
+                self.previous_time = current_time
+                self.integral_motor = 0.0
+                self.previous_error_motor = 0.0
+                return
             if not self.motor_calibration:
                 self.gui.show_message("Motor calibration data not found",
                                     "Please calibrate the motor.")

@@ -80,6 +80,12 @@ class LiveSignals:
             while samples and samples[0][0] < timestamp - self.keep_s:
                 samples.popleft()
 
+    def latest(self, name):
+        """Timestamp of the newest sample, or None."""
+        with self._lock:
+            samples = self._data[name]
+            return samples[-1][0] if samples else None
+
     def samples(self, name, since, until=math.inf):
         with self._lock:
             return [(t, v) for t, v in self._data[name] if since <= t <= until]
@@ -187,6 +193,16 @@ class DiameterController:
             self.next_correction_at = None
             self.corrections = 0
             self.status = 'Waiting for the spool to start'
+
+    def resume(self, now):
+        """Continue after the spool was stopped. Trim and setpoint are kept; the rate limit and the
+        delay-aware wait restart at `now`, so the stopped time neither steps the setpoint nor counts
+        fiber made before the stop."""
+        with self._lock:
+            self.last_time = now
+            self.last_move = now
+            self.next_correction_at = None
+            self.status = 'Resumed: waiting for new fiber to reach the camera'
 
     def feedforward(self, target, v1, d1):
         return self.settings.k * v1 * (d1 / target) ** 2 / self.settings.spool_surface_per_rpm()

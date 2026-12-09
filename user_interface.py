@@ -5,7 +5,7 @@ import threading
 from PyQt5.QtWidgets import (QApplication, QWidget, QGridLayout, QLabel, QDoubleSpinBox, QSlider, QPushButton,
                              QMessageBox, QLineEdit, QCheckBox, QVBoxLayout, QHBoxLayout, QTabWidget, QScrollArea,
                              QFrame, QSizePolicy, QAbstractSpinBox, QComboBox, QAbstractSlider, QScrollBar,
-                             QAbstractScrollArea)
+                             QAbstractScrollArea, QDialog)
 from PyQt5.QtCore import (QTimer, Qt, pyqtSignal, QObject, QStandardPaths, QRectF, QPointF, QSize, QEvent,
                           QCoreApplication)
 from PyQt5.QtGui import QFont, QFontDatabase, QPainter, QColor, QPen, QPixmap, QPalette, QWheelEvent
@@ -16,6 +16,7 @@ from database import Database
 from fiber_camera import FiberCamera
 from camera_config import load_cameras
 from live_model import SETTINGS, DiameterController, LiveSignals, ModelSettings, estimate
+from run_control import PAUSED, RunController
 
 FOREGROUND, MUTED, BORDER, SUBTLE, PRIMARY = '#09090b', '#71717a', '#e4e4e7', '#f4f4f5', '#18181b'
 FONT_FAMILIES = ('Segoe UI', 'Inter', 'Noto Sans', 'DejaVu Sans', 'Liberation Sans', 'Arial')
@@ -37,6 +38,8 @@ QLabel#Field { color: #3f3f46; }
 QLabel#Value { font-weight: 600; }
 QLabel#MetricCaption { color: #71717a; font-size: 12px; }
 QLabel#MetricValue { font-size: 22px; font-weight: 600; }
+QLabel#Phase { font-size: 20px; font-weight: 600; }
+QDialog { background: #ffffff; }
 QLabel#Image { background: #f4f4f5; border: 1px solid #e4e4e7; border-radius: 6px; color: #a1a1aa; font-size: 12px; }
 QLabel#Pill { background: #ffffff; color: #3f3f46; border: 1px solid #e4e4e7; border-radius: 11px; padding: 2px 10px; font-size: 12px; font-weight: 500; }
 QLabel#Pill[tone="good"] { background: #f0fdf4; color: #15803d; border-color: #bbf7d0; }
@@ -54,6 +57,7 @@ QPushButton[variant="primary"]:hover { background: #27272a; }
 QPushButton[variant="primary"]:disabled { background: #a1a1aa; border-color: #a1a1aa; color: #fafafa; }
 QPushButton[variant="destructive"] { background: #dc2626; color: #ffffff; border-color: #dc2626; }
 QPushButton[variant="destructive"]:hover { background: #b91c1c; }
+QPushButton[size="large"] { padding: 10px 18px; font-size: 14px; font-weight: 600; }
 QDoubleSpinBox, QLineEdit { background: #ffffff; color: #09090b; border: 1px solid #e4e4e7; border-radius: 6px;
                             padding: 4px 8px; min-height: 22px; font-size: 13px;
                             selection-background-color: #18181b; selection-color: #fafafa; }
@@ -254,6 +258,36 @@ class WheelGuard(QObject):
                 widget.setFocusPolicy(Qt.StrongFocus)
 
 
+class RunStoppedDialog(QDialog):
+    """Shown when a run stops: save the data under an export name, or close without saving."""
+    def __init__(self, parent, reason, export_name):
+        super().__init__(parent)
+        self.setWindowTitle('Run stopped')
+        self.setModal(True)
+        self.setMinimumWidth(440)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
+        self.message = label(f'Run stopped: {reason}' if reason else 'Run stopped', 'CardTitle', wrap=True)
+        layout.addWidget(self.message)
+        layout.addWidget(label('The heater, extruder, spool and recording are off. Save the data as CSV on the '
+                               'Desktop? Closing keeps it in memory until the app closes, so Export CSV still works.',
+                               'Muted', wrap=True))
+        layout.addWidget(label('Export name', 'Field'))
+        self.name = QLineEdit(export_name)
+        self.name.setPlaceholderText('Export name')
+        layout.addWidget(self.name)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addStretch(1)
+        self.close_button = button('Close without saving', self.reject)
+        self.save_button = button('Save data', self.accept, 'primary')
+        self.save_button.setDefault(True)
+        row.addWidget(self.close_button)
+        row.addWidget(self.save_button)
+        layout.addLayout(row)
+
+
 class MessageBridge(QObject):
     message = pyqtSignal(str, str)
 
@@ -261,6 +295,8 @@ class MessageBridge(QObject):
 class UserInterface():
     """"Graphical User Interface Class"""
     READOUT_INTERVAL_MS = 500
+    RUN_INTERVAL_MS = 250
+    TEMPERATURE_FRESH_S = 2.0
 
     def __init__(self) -> None:
         self.app = QApplication([])
@@ -290,6 +326,11 @@ class UserInterface():
         self.hardware_status = "Hardware not initialized"
         self.spooler_status = "Spooler: no control samples yet"
         self.device_started = False
+        # Set by the run: closed-loop heater and the extruder stepper as separate steps.
+        self.heater_enabled = False
+        self.extruder_enabled = False
+        # (Database.elapsed() time, filtered temperature in C), written by the hardware thread.
+        self.measured_temperature = None
         self.start_motor_calibration = False
         self.heater_open_loop_enabled = False
         self.dc_motor_open_loop_enabled = False
@@ -337,6 +378,11 @@ class UserInterface():
 
         self.cameras = [FiberCamera(self.target_diameter, self, config) for config in load_cameras()]
         self.fiber_camera, self.extruder_camera = self.cameras
+        self.run_control = RunController(
+            clock=Database.elapsed, temperature=self.current_temperature,
+            setpoint=lambda: float(self.target_temperature.value()), last_detection=self.live.latest,
+            set_heater=self.set_run_heater, set_motion=self.set_run_motion, set_recording=self.set_recording,
+            on_stopped=self.prompt_save_run)
         self.camera_summary = label('Both cameras: waiting for frames', 'Muted', wrap=True)
         self.hardware_label = label('', 'Muted', wrap=True)
 
@@ -362,6 +408,10 @@ class UserInterface():
         self.readout_timer.setInterval(self.READOUT_INTERVAL_MS)
         self.readout_timer.timeout.connect(self.update_readout)
         self.update_readout(0.0)
+        self.run_timer = QTimer()
+        self.run_timer.setInterval(self.RUN_INTERVAL_MS)
+        self.run_timer.timeout.connect(self.update_run)
+        self.refresh_run_panel()
 
         self.window.setWindowTitle("MIT FrED")
         self.window.setGeometry(100, 100, 1400, 900)
@@ -380,10 +430,11 @@ class UserInterface():
         layout.addWidget(label('MIT FrED', 'AppTitle'))
         layout.addWidget(label('Fiber extrusion  \u00b7  live diameter model', 'Muted'))
         layout.addStretch(1)
+        self.run_pill = label('', 'Pill')
         self.hardware_pill = label('', 'Pill')
         self.recording_pill = label('', 'Pill')
         self.mode_pill = label('', 'Pill')
-        for pill in (self.mode_pill, self.recording_pill, self.hardware_pill):
+        for pill in (self.run_pill, self.mode_pill, self.recording_pill, self.hardware_pill):
             layout.addWidget(pill)
         return header
 
@@ -402,12 +453,33 @@ class UserInterface():
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 12, 6, 0)
         layout.setSpacing(12)
+        layout.addWidget(self.build_run_card())
         layout.addWidget(self.build_readout_card())
         layout.addWidget(self.build_spool_card())
         layout.addWidget(self.build_process_card())
         layout.addWidget(self.build_recording_card())
         layout.addStretch(1)
         return page
+
+    def build_run_card(self):
+        frame, layout = card()
+        self.run_phase = label('', 'Phase')
+        self.run_detail = label('', 'Muted', wrap=True)
+        layout.addWidget(self.run_phase)
+        layout.addWidget(self.run_detail)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.run_button = button('Start run', self.start_run, 'primary')
+        self.run_button.setToolTip('Records both cameras and heats now; starts the extruder and spool near the setpoint.')
+        self.pause_button = button('Pause run', self.toggle_pause_run)
+        self.pause_button.setToolTip('Stops the extruder, spool and recording; the heater keeps its setpoint.')
+        self.stop_run_button = button('Stop run', self.stop_run, 'destructive')
+        self.stop_run_button.setToolTip('Turns off the heater, extruder, spool and recording, then offers to save.')
+        for widget in (self.run_button, self.pause_button, self.stop_run_button):
+            widget.setProperty('size', 'large')
+            row.addWidget(widget, 1)
+        layout.addLayout(row)
+        return frame
 
     def build_readout_card(self):
         frame, layout = card('Live model', 'Measured vs Model 1 \u00d7 k prediction, refreshed twice a second')
@@ -450,9 +522,7 @@ class UserInterface():
         return frame
 
     def build_spool_card(self):
-        self.spool_button = button('Start spool', self.set_motor_close_loop, 'primary')
-        self.spool_button.setMinimumWidth(170)
-        frame, layout = card('Spool and diameter', action=self.spool_button)
+        frame, layout = card('Spool and diameter')
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(6)
@@ -472,9 +542,7 @@ class UserInterface():
         return frame
 
     def build_process_card(self):
-        self.heater_button = button('Start heater + extruder', self.set_start_device, 'primary')
-        self.heater_button.setMinimumWidth(170)
-        frame, layout = card('Heater and extruder', action=self.heater_button)
+        frame, layout = card('Heater and extruder')
         grid = QGridLayout()
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(6)
@@ -492,11 +560,9 @@ class UserInterface():
         return frame
 
     def build_recording_card(self):
-        frame, layout = card('Recording and export')
+        frame, layout = card('Export')
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.recording_button = button('Start recording', self.set_camera_feedback, 'primary')
-        row.addWidget(self.recording_button)
         row.addWidget(self.csv_filename, 1)
         export = button('Export CSV', self.set_download_csv)
         export.setToolTip('Saves NAME.csv (hardware + live model) and NAME_cameras.csv to the Desktop.')
@@ -509,6 +575,18 @@ class UserInterface():
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 12, 6, 0)
         layout.setSpacing(12)
+
+        frame, card_layout = card('Manual control', 'Individual controls for setup and testing. Start run on the '
+                                                    'Run tab drives them; they are locked while a run is active.')
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.spool_button = button('Start spool', self.set_motor_close_loop)
+        self.heater_button = button('Start heater + extruder', self.set_start_device)
+        self.recording_button = button('Start recording', self.set_camera_feedback)
+        for widget in (self.spool_button, self.heater_button, self.recording_button):
+            row.addWidget(widget, 1)
+        card_layout.addLayout(row)
+        layout.addWidget(frame)
 
         frame, card_layout = card('Cameras', 'Filters, edge detection, calibration and cut-end ROI for each station.')
         self.camera_tabs = tabs()
@@ -742,7 +820,7 @@ class UserInterface():
 
     def live_state(self, now):
         """Model inputs and predictions at `now` (Database.elapsed() time); safe to call from any thread."""
-        extruder_running = self.device_started or self.heater_open_loop_enabled
+        extruder_running = self.device_started or self.extruder_enabled or self.heater_open_loop_enabled
         extruder_rpm = self.extrusion_motor_speed.value() if extruder_running else 0.0
         return estimate(self.live, now, extruder_rpm, self.model_settings)
 
@@ -760,6 +838,85 @@ class UserInterface():
                 self.motor_setpoint.setValue(self.diameter_control.setpoint)
         self.motor_setpoint.setEnabled(not enabled)
         self.update_readout()
+
+    # Run -------------------------------------------------------------------------------------------------
+
+    def current_temperature(self):
+        """Latest filtered temperature, or None when the heater loop has not reported recently."""
+        reading = self.measured_temperature
+        if reading is None:
+            return None
+        timestamp, value = reading
+        return value if Database.elapsed() - timestamp <= self.TEMPERATURE_FRESH_S else None
+
+    def set_run_heater(self, on):
+        self.heater_enabled = on
+        if not on:
+            # Stopping a run turns every heater mode off, including the manual ones.
+            self.device_started = False
+            self.heater_open_loop_enabled = False
+
+    def set_run_motion(self, on):
+        """Extruder stepper and spool together; the spool keeps its manual or automatic mode."""
+        if on and self.diameter_control_enabled:
+            self.diameter_control.resume(Database.elapsed())
+        self.extruder_enabled = on
+        self.dc_motor_close_loop_enabled = on
+        if not on:
+            self.device_started = False
+            self.dc_motor_open_loop_enabled = False
+
+    def start_run(self):
+        if not self.hardware_ready:
+            self.show_message("Hardware unavailable", self.hardware_status)
+            return
+        if self.heater_open_loop_enabled or self.dc_motor_open_loop_enabled:
+            QMessageBox.warning(self.app.activeWindow(), "Control Error",
+                                "Stop the open-loop heater and spool modes on the Advanced tab first.")
+            return
+        self.run_control.start()
+        self.refresh_run_panel()
+
+    def toggle_pause_run(self):
+        self.run_control.toggle_pause()
+        self.refresh_run_panel()
+
+    def stop_run(self):
+        self.run_control.stop()
+        self.refresh_run_panel()
+
+    def update_run(self):
+        self.run_control.tick()
+        self.refresh_run_panel()
+
+    def prompt_save_run(self, reason):
+        self.refresh_run_panel()
+        dialog = RunStoppedDialog(self.window, reason, self.csv_filename.text())
+        if dialog.exec_() == QDialog.Accepted:
+            self.csv_filename.setText(dialog.name.text())
+            self.set_download_csv()
+
+    def refresh_run_panel(self):
+        run = self.run_control
+        active, paused = run.active, run.state == PAUSED
+        self.run_phase.setText(run.phase_text())
+        self.run_detail.setText(run.detail_text())
+        self.run_button.setVisible(not active)
+        self.pause_button.setVisible(active)
+        self.stop_run_button.setVisible(active)
+        self.set_running(self.pause_button, paused, 'Pause run', 'Resume run', None, 'primary')
+        self.set_pill(self.run_pill, *run.pill())
+        for widget in (self.spool_button, self.heater_button, self.recording_button,
+                       self.heater_open_loop_button, self.dc_motor_open_loop_button):
+            widget.setEnabled(not active)
+        self.set_running(self.spool_button, self.dc_motor_close_loop_enabled, 'Start spool', 'Stop spool', None)
+        self.set_running(self.heater_button, self.device_started, 'Start heater + extruder',
+                         'Stop heater + extruder', None)
+        self.set_running(self.recording_button, self.camera_feedback_enabled, 'Start recording', 'Stop recording', None)
+        self.set_running(self.heater_open_loop_button, self.heater_open_loop_enabled,
+                         'Start heater open loop', 'Stop heater open loop', None)
+        self.set_running(self.dc_motor_open_loop_button, self.dc_motor_open_loop_enabled,
+                         'Start spool open loop', 'Stop spool open loop', None)
 
     def update_readout(self, now=None):
         now = Database.elapsed() if now is None else now
@@ -853,6 +1010,7 @@ class UserInterface():
     def stop_cameras(self):
         self.camera_timer.stop()
         self.readout_timer.stop()
+        self.run_timer.stop()
         for camera in self.cameras:
             camera.stop()
 
@@ -865,10 +1023,12 @@ class UserInterface():
         self.fan_duty_cycle_label.setText(f"{value} %")
 
     @staticmethod
-    def set_running(widget, running, start_text, stop_text, idle_variant='primary'):
+    def set_running(widget, running, start_text, stop_text, idle_variant='primary', running_variant='destructive'):
         widget.setText(stop_text if running else start_text)
-        widget.setProperty('variant', 'destructive' if running else idle_variant)
-        repolish(widget)
+        variant = running_variant if running else idle_variant
+        if widget.property('variant') != variant:
+            widget.setProperty('variant', variant)
+            repolish(widget)
 
     def set_heater_open_loop(self) -> None:
         if not self.hardware_ready:
@@ -908,14 +1068,18 @@ class UserInterface():
                               "Please stop Open Loop control first.")
             return
         self.dc_motor_close_loop_enabled = not self.dc_motor_close_loop_enabled
-        self.set_running(self.spool_button, self.dc_motor_close_loop_enabled, 'Start spool', 'Stop spool')
+        self.set_running(self.spool_button, self.dc_motor_close_loop_enabled, 'Start spool', 'Stop spool', None)
 
     def set_camera_feedback(self) -> None:
-        self.camera_feedback_enabled = not self.camera_feedback_enabled
+        self.set_recording(not self.camera_feedback_enabled)
+
+    def set_recording(self, enabled) -> None:
+        """Camera rows are logged only while enabled; data already recorded is kept."""
+        self.camera_feedback_enabled = enabled
         for camera in self.cameras:
             camera.previous_time = None
             camera.end_tracker.reset()
-        self.set_running(self.recording_button, self.camera_feedback_enabled, 'Start recording', 'Stop recording')
+        self.set_running(self.recording_button, self.camera_feedback_enabled, 'Start recording', 'Stop recording', None)
         self.update_readout()
 
     def set_start_device(self) -> None:
@@ -928,9 +1092,9 @@ class UserInterface():
                 "Cannot start Close Loop while open loop control is running.\n"
                 "Please restart the program.")
             return
-        self.device_started = True
-        self.heater_button.setText('Heater + extruder running')
-        self.heater_button.setEnabled(False)
+        self.device_started = not self.device_started
+        self.set_running(self.heater_button, self.device_started, 'Start heater + extruder',
+                         'Stop heater + extruder', None)
 
     def set_download_csv(self) -> None:
         try:
@@ -1025,6 +1189,7 @@ class UserInterface():
         self.camera_timer.timeout.connect(self.update_cameras)
         self.camera_timer.start(200)
         self.readout_timer.start()
+        self.run_timer.start()
         self.app.aboutToQuit.connect(self.stop_cameras)
         self.window.show()
         self.app.exec_()
