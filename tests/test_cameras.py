@@ -87,15 +87,65 @@ class CameraTests(unittest.TestCase):
             image[100+i:,280:360] = 255
             self.deliver(camera,image,i*.2)
         row = Database.camera_samples[-1]
-        self.assertEqual(row['end_y_px'],107)
+        # Default Gaussian blur puts the 200 crossing one row below the 255 edge at 107.
+        self.assertEqual(row['end_y_px'],108)
         self.assertAlmostEqual(row['end_velocity_mm_s'],.5,places=5)
         path = Path(self.directory.name) / 'tracking.csv'
         Database.export_camera_csv(path)
         with path.open() as file:
             exported = list(csv.DictReader(file))
-        self.assertEqual(float(exported[-1]['end_y_px']),107)
+        self.assertEqual(float(exported[-1]['end_y_px']),108)
         self.deliver(self.cameras[0],frame(),2)
         self.assertIsNone(Database.camera_samples[-1]['end_y_px'])
+
+    def test_cut_end_search_uses_filtered_frame(self):
+        camera = self.cameras[1]
+        camera.track_end = True
+        image = np.zeros((480,640,3),dtype=np.uint8)
+        image[150:,280:360] = 255
+        image[50:53,300:303] = 255  # small glare speck above the real end
+        for i in range(3):
+            self.deliver(camera,image,i*.2)
+        # Erode/dilate removes the speck; blur moves the 200 crossing one row into the end.
+        self.assertEqual(Database.camera_samples[-1]['end_y_px'],151)
+        camera.erode_enabled = camera.dilate_enabled = camera.gaussian_enabled = False
+        camera.end_tracker.reset()
+        for i in range(3):
+            self.deliver(camera,image,1+i*.2)
+        self.assertEqual(Database.camera_samples[-1]['end_y_px'],50)
+
+    def test_vertical_scale_from_horizontal_is_persisted(self):
+        camera = self.cameras[1]
+        seen = []
+        camera.on_end_scale_changed = seen.append
+        camera.use_horizontal_scale()
+        self.assertEqual(camera.end_scale, 0.0)
+        camera.diameter_coefficient = 0.0207
+        camera.use_horizontal_scale()
+        self.assertEqual(camera.end_scale, 0.0207)
+        self.assertEqual(seen, [0.0207])
+        self.assertIn('1.0000', camera.end_status.text())
+        reloaded = FiberCamera(self.target, self.gui, camera.config, start_reader=False)
+        self.assertEqual(reloaded.end_scale, 0.0207)
+        self.assertEqual(FiberCamera(self.target, self.gui, self.cameras[0].config, start_reader=False).end_scale, 0.0)
+
+    def test_vertical_calibration_with_horizontal_wire(self):
+        camera = self.cameras[1]
+        camera.diameter_coefficient = 0.02
+        image = np.full((480, 640, 3), 255, dtype=np.uint8)
+        image[200:250, :] = 0
+        camera.calibrate_vertical(1.0)
+        for i in range(50):
+            self.deliver(camera, image, i * .1)
+        self.assertIsNone(camera.vertical_calibration)
+        self.assertAlmostEqual(camera.end_scale, 1.0 / 50, places=4)
+        self.assertEqual(Database.camera_samples, [])
+        self.assertAlmostEqual(Database.get_calibration_data('extruder_exit_vertical_mm_per_pixel'), 0.02, places=4)
+        camera.calibrate_vertical(1.0)
+        for i in range(50):
+            self.deliver(camera, np.full((480, 640, 3), 255, dtype=np.uint8), 10 + i * .1)
+        self.assertAlmostEqual(camera.end_scale, 0.02, places=4)
+        self.assertIn('failed', camera.end_status.text())
 
     def test_failure_of_second_camera_does_not_stop_first(self):
         self.deliver(self.cameras[1], None)

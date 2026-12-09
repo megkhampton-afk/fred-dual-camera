@@ -1,4 +1,5 @@
 from end_tracker import EndTracker
+from pixel_aspect import wire_thickness_px
 """Two independent camera readers; all image processing and Qt updates use the GUI thread."""
 import math
 import threading
@@ -78,20 +79,27 @@ class FiberCamera(QWidget):
         self.calibration = None
         self.plot = None
         self.end_tracker = EndTracker()
-        self.track_end = False
+        # The cut end is always tracked; it feeds the live stick-speed estimate.
+        self.track_end = True
         self.last_full_frame = None
         self.end_left, self.end_right = 45.0, 55.0
         self.end_threshold = 200
         self.end_max_speed = 20.0
         self.end_dark = True
-        self.end_scale = 0.0
-        self.end_image = QLabel('Enable cut-end tracking to see the full frame')
-        self.end_status = QLabel('Cut-end tracking off')
+        self.vertical_key = f'{self.camera_id}_vertical_mm_per_pixel'
+        stored = Database.get_calibration_data(self.vertical_key)
+        self.end_scale = stored if math.isfinite(stored) and stored > 0 else 0.0
+        self.vertical_calibration = None
+        self.on_end_scale_changed = None
+        self.end_notice_until = 0.0
+        self.end_image = QLabel('Waiting for camera')
+        self.end_status = QLabel('Cut-end tracking: waiting for frames')
         self.reader = CameraReader(config['source'])
         if start_reader and config.get('enabled', True):
             self.reader.start()
 
-    def get_edges(self, frame):
+    def filter_gray(self, frame):
+        """Grayscale plus the enabled erode/dilate/blur; size and pixel coordinates are unchanged."""
         gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
         kernel = np.ones((5, 5), np.uint8)
         if self.erode_enabled:
@@ -100,6 +108,10 @@ class FiberCamera(QWidget):
             gray = cv2.dilate(gray, kernel, iterations=2)
         if self.gaussian_enabled:
             gray = cv2.GaussianBlur(gray, (5, 5), 0)
+        return gray
+
+    def get_edges(self, frame):
+        gray = self.filter_gray(frame)
         binary = cv2.threshold(gray, 100, 255, cv2.THRESH_BINARY)[1] if self.binary_enabled else gray.copy()
         # Restore the original fixed detection settings for the bottom camera.
         lower, upper = (100, 250) if self.camera_id == 'downstream' else (self.canny_lower, self.canny_upper)
@@ -142,7 +154,10 @@ class FiberCamera(QWidget):
         if not label.isVisible():
             return
         image = QImage(frame.data, frame.shape[1], frame.shape[0], frame.strides[0], image_format).copy()
-        label.setPixmap(QPixmap.fromImage(image).scaled(380, 150, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        width, height = label.width(), label.height()
+        if width < 40 or height < 30:
+            width, height = 380, 150
+        label.setPixmap(QPixmap.fromImage(image).scaled(width, height, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def camera_loop(self):
         if not self.config.get('enabled', True):
@@ -150,9 +165,11 @@ class FiberCamera(QWidget):
         packet = self.reader.take()
         if self.calibration is not None and time.monotonic() - self.calibration['started'] >= 15:
             self.collect_calibration(None)
+        if self.vertical_calibration is not None and time.monotonic() - self.vertical_calibration['started'] >= 15:
+            self.collect_vertical_calibration(None)
         if packet is None:
             if time.monotonic() - self.last_received > 2:
-                self.status_label.setText('No recent frame â€” check camera connection')
+                self.status_label.setText('No recent frame - check camera connection')
                 self.last_full_frame = None
                 self.end_tracker.reset()
                 self.end_status.setText('Cut-end tracking: no recent frame')
@@ -163,13 +180,20 @@ class FiberCamera(QWidget):
         self.last_received = time.monotonic()
         timestamp, unix_timestamp, frame = packet
         self.last_full_frame = frame
+        if self.vertical_calibration is not None:
+            # Calibration frames are not experimental observations.
+            self.collect_vertical_calibration(frame)
+            return
         tracking = None
         if self.camera_id == 'extruder_exit' and self.track_end:
-            tracking = self.end_tracker.measure(frame, timestamp, self.end_left, self.end_right,
+            # Search the full, uncropped frame after the same filters as the diameter image.
+            filtered = None if frame is None else self.filter_gray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            tracking = self.end_tracker.measure(filtered, timestamp, self.end_left, self.end_right,
                                                 self.end_threshold, self.end_dark, self.end_scale, self.end_max_speed)
-            self.end_status.setText(f"End: {tracking['end_tracking_status']} | y={tracking['end_y_px']} px | speed={tracking['end_velocity_mm_s']} mm/s")
-            if frame is not None:
-                preview = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            if time.monotonic() >= self.end_notice_until:
+                self.end_status.setText(self.describe_tracking(tracking))
+            if filtered is not None:
+                preview = cv2.cvtColor(filtered, cv2.COLOR_GRAY2RGB)
                 h,w=preview.shape[:2]
                 x0,x1=int(w*self.end_left/100),int(w*self.end_right/100)
                 cv2.rectangle(preview,(x0,0),(x1,h-1),(0,255,0),1)
@@ -199,7 +223,7 @@ class FiberCamera(QWidget):
             except cv2.error:
                 status = 'processing_error'
         else:
-            self.raw_image.setText('Camera unavailable â€” retrying')
+            self.raw_image.setText('Camera unavailable - retrying')
             self.processed_image.setText('No frame')
         if self.calibration is not None:
             self.collect_calibration(pixels)
@@ -209,6 +233,12 @@ class FiberCamera(QWidget):
         if pixels is not None:
             text += f' | {pixels:.1f} px'
         self.status_label.setText(text)
+        # Live signals feed the model and diameter controller whether or not recording is on.
+        live = getattr(self.gui, 'live', None)
+        if live is not None:
+            live.add('d2' if self.camera_id == 'downstream' else 'd1', timestamp, diameter)
+            if tracking is not None:
+                live.add('end_y', timestamp, tracking.get('end_y_mm'))
         if not self.gui.camera_feedback_enabled:
             self.previous_time = None
             return
@@ -257,6 +287,78 @@ class FiberCamera(QWidget):
             return
         self.diameter_coefficient = coefficient
         self.status_label.setText(f'Calibration saved: {coefficient:.6g} mm/px')
+
+    @staticmethod
+    def describe_tracking(tracking):
+        parts = [f"End: {tracking['end_tracking_status'].replace('_', ' ')}"]
+        y_px, y_mm, speed = tracking['end_y_px'], tracking['end_y_mm'], tracking['end_velocity_mm_s']
+        if y_px is not None:
+            parts.append(f'y = {y_px:.0f} px' + ('' if y_mm is None else f' ({y_mm:.2f} mm)'))
+        if speed is not None:
+            parts.append(f'{speed:.4f} mm/s')
+        return ' | '.join(parts)
+
+    def show_end_notice(self, text, seconds=8.0):
+        """Calibration results stay visible for a while instead of being replaced by the next tracking update."""
+        self.end_status.setText(text)
+        self.end_notice_until = time.monotonic() + seconds
+
+    def _save_end_scale(self, value, how):
+        try:
+            Database.update_calibration_data(self.vertical_key, str(value))
+        except OSError as error:
+            self.show_end_notice(f'Vertical scale could not be saved: {error}')
+            return
+        self.end_scale = value
+        ratio = ''
+        if math.isfinite(self.diameter_coefficient) and self.diameter_coefficient > 0:
+            ratio = f' (vertical/horizontal = {value / self.diameter_coefficient:.4f})'
+        self.show_end_notice(f'Vertical scale {how}: {value:.6g} mm/px{ratio}')
+        if self.on_end_scale_changed is not None:
+            self.on_end_scale_changed(value)
+
+    def use_horizontal_scale(self):
+        """Square-pixel assumption: vertical mm/px equals this camera's horizontal calibration."""
+        coefficient = self.diameter_coefficient
+        if not math.isfinite(coefficient) or coefficient <= 0:
+            self.show_end_notice('Calibrate this camera (horizontal) first')
+            return
+        self._save_end_scale(coefficient, 'set from horizontal (square pixels assumed)')
+
+    def calibrate_vertical(self, reference_mm=0.94):
+        """Measure a known wire laid HORIZONTALLY across the frame at the tracking plane."""
+        if not self.config.get('enabled', True):
+            self.end_status.setText('Enable this camera in cameras.local.yaml first')
+            return
+        if not math.isfinite(reference_mm) or reference_mm <= 0:
+            raise ValueError('Reference diameter must be positive and finite.')
+        self.vertical_calibration = {'reference': reference_mm, 'thickness': [], 'tilt': [],
+                                     'attempts': 0, 'started': time.monotonic()}
+        self.end_status.setText('Vertical calibration: lay the reference wire horizontally and keep it still')
+
+    def collect_vertical_calibration(self, frame):
+        calibration = self.vertical_calibration
+        calibration['attempts'] += 1
+        if frame is not None:
+            try:
+                thickness, tilt, _ = wire_thickness_px(frame, 'horizontal')
+                calibration['thickness'].append(thickness)
+                calibration['tilt'].append(tilt)
+            except (ValueError, cv2.error):
+                pass
+        self.end_status.setText(f"Vertical calibration: {len(calibration['thickness'])}/50 valid frames")
+        if calibration['attempts'] < 50 and time.monotonic() - calibration['started'] < 15:
+            return
+        self.vertical_calibration = None
+        if len(calibration['thickness']) < 10:
+            self.show_end_notice('Vertical calibration failed: wire not found; previous scale retained')
+            return
+        tilt = float(np.median(calibration['tilt']))
+        if abs(tilt) > 5:
+            self.show_end_notice(f'Vertical calibration failed: wire tilted {tilt:.1f} deg; previous scale retained')
+            return
+        thickness = float(np.median(calibration['thickness']))
+        self._save_end_scale(calibration['reference'] / thickness, f'calibrated ({thickness:.1f} px wire)')
 
     def stop(self):
         self.reader.stop()

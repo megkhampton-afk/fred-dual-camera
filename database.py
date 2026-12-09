@@ -1,4 +1,5 @@
 from end_tracker import FIELDS as END_FIELDS
+from live_model import LIVE_FIELDS
 import yaml
 import csv
 import json
@@ -84,6 +85,12 @@ class Database():
     fan_timestamps = []
     fan_delta_time = []
     fan_duty_cycle = []
+
+    live_rows = []  # live_model.live_log_row rows, written as LIVE MODEL DATA
+
+    @classmethod
+    def record_live(cls, row):
+        cls.live_rows.append(row)
 
     @classmethod
     def generate_csv(cls, filename: str) -> None:
@@ -211,6 +218,13 @@ class Database():
                       cls.spooler_ki[i] if i < len(cls.spooler_ki) else "",  
                       cls.spooler_kd[i] if i < len(cls.spooler_kd) else ""]  
                 writer.writerow(row)
+
+            writer.writerow([])
+            writer.writerow([])
+            # Live predicted-vs-measured values and every automatic spool decision.
+            writer.writerow(["LIVE MODEL DATA"])
+            writer.writerow(LIVE_FIELDS)
+            writer.writerows(list(cls.live_rows))
         print(f"CSV file {filename} generated.")
 
 

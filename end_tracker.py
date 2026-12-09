@@ -1,4 +1,5 @@
-"""Lightweight cut-end tracker. Coordinates refer to the uncropped camera frame."""
+"""Lightweight cut-end tracker. Coordinates refer to the uncropped camera frame.
+Accepts a BGR frame or an already-filtered grayscale frame of the same size."""
 import cv2
 import numpy as np
 
@@ -31,8 +32,9 @@ class EndTracker:
         x0,x1=int(w*left/100),int(w*right/100)
         if x1-x0<3:
             self.reset(); result['end_tracking_status']='invalid_roi'; return result
-        gray=cv2.cvtColor(frame[:,x0:x1],cv2.COLOR_BGR2GRAY)
-        # Scan the original grayscale ROI from top to bottom. A candidate is
+        roi=frame[:,x0:x1]
+        gray=roi if roi.ndim==2 else cv2.cvtColor(roi,cv2.COLOR_BGR2GRAY)
+        # Scan the grayscale ROI from top to bottom. A candidate is
         # the first row containing three adjacent pixels above the threshold.
         white = gray >= threshold
         three_wide = white[:, :-2] & white[:, 1:-1] & white[:, 2:]

@@ -5,6 +5,7 @@ import RPi.GPIO as GPIO
 import spidev 
 
 from database import Database
+from live_model import live_log_row
 from user_interface import UserInterface
 
 
@@ -18,6 +19,7 @@ class Spooler:
     SAMPLE_TIME = 0.1
     DIAMETER_PREFORM = 7
     DIAMETER_SPOOL = 15.2
+    LIVE_LOG_INTERVAL = 0.5
 
     def __init__(self, gui: UserInterface) -> None:
         self.gui = gui
@@ -43,6 +45,8 @@ class Spooler:
         self.previous_position = 0
         self.integral_motor = 0.0
         self.previous_error_motor = 0.0
+        self.duty_cycle = 0.0
+        self.last_live_log = -1.0
 
     def initialize_encoder(self) -> None:
         """Initialize the encoder and SPI"""
@@ -87,6 +91,7 @@ class Spooler:
         """Start the DC Motor PWM"""
         self.pwm = GPIO.PWM(Spooler.PWM_PIN, frequency)
         self.pwm.start(duty_cycle)
+        self.duty_cycle = duty_cycle
 
     def stop(self) -> None:
         """Stop the DC Motor PWM"""
@@ -96,6 +101,12 @@ class Spooler:
     def update_duty_cycle(self, duty_cycle: float) -> None:
         """Update the DC Motor PWM duty cycle"""
         self.pwm.ChangeDutyCycle(duty_cycle)
+        self.duty_cycle = duty_cycle
+
+    def hold_stopped(self) -> None:
+        """With no spool mode running, keep the motor at 0% instead of the last commanded duty."""
+        if self.duty_cycle != 0:
+            self.update_duty_cycle(0)
 
     def get_average_diameter(self) -> float:
         """Get the average diameter of the fiber"""
@@ -138,8 +149,14 @@ class Spooler:
             self.previous_position = current_position
             self.previous_time = current_time
             
-            # Get setpoint and PID parameters from GUI
+            # Setpoint: typed by the operator, or chosen by the diameter controller from the live model
+            self.gui.live.add('spool_rpm', current_time, current_rpm)
+            state = self.gui.live_state(current_time)
+            target_diameter = self.gui.target_diameter.value()
+            automatic = self.gui.diameter_control_enabled
             setpoint_rpm = self.gui.motor_setpoint.value()
+            if automatic:
+                setpoint_rpm = self.gui.diameter_control.update(current_time, target_diameter, state)
             motor_kp = self.gui.motor_kp.value()
             motor_ki = self.gui.motor_ki.value()
             motor_kd = self.gui.motor_kd.value()
@@ -174,6 +191,10 @@ class Spooler:
             Database.spooler_kp.append(motor_kp)
             Database.spooler_ki.append(motor_ki)
             Database.spooler_kd.append(motor_kd)
+            if current_time - self.last_live_log >= Spooler.LIVE_LOG_INTERVAL:
+                self.last_live_log = current_time
+                Database.record_live(live_log_row(current_time, 'auto' if automatic else 'manual', target_diameter, state,
+                                                  setpoint_rpm, self.gui.diameter_control, self.gui.model_settings))
             
         except Exception as e:
             print(f"Error in motor close loop control: {e}")
@@ -262,6 +283,8 @@ class Spooler:
             
             # Update PWM duty cycle
             self.motor_pwm.ChangeDutyCycle(pwm_value)
+            self.duty_cycle = pwm_value
+            self.gui.live.add('spool_rpm', current_time, current_rpm)
             
             # Update plot
             self.gui.motor_plot.update_plot(current_time, current_rpm, 0)

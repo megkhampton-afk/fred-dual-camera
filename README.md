@@ -122,6 +122,23 @@ edges; use a clean contrasting background and approximately vertical fiber. Vali
 against known wires before treating it as a metrology instrument. Raw images are not
 archived by this version; pixel widths, calibration, and processing settings are exported.
 
+## Live model and automatic diameter control
+
+The Run tab shows the live comparison between the Dec 4 mass-flow model and what the cameras measure:
+
+- **v1** (glue-stick speed): from the cut-end tracking slope over the last 20 s, or extruder RPM × 2.0 mm/rev when tracking has no steady reading.
+- **d1**: the extruder-exit camera median, or the set stick value when that camera has no reading.
+- **d2 measured vs d2 predicted**: the downstream camera median against $d_2 = d_1\sqrt{k\,v_1/v_2}$ with k = 1.291 and spool efficiency η = 0.327 (Dec 4 fit).
+
+Turn on **Auto diameter control** to let the spool speed follow the target diameter:
+
+1. **Feedforward:** spool RPM = k·v1·(d1/target)² / (η·π·D/60), with D = 15.2 mm spool diameter.
+2. **Delay-aware trim:** the bottom camera sits about 50 mm below the nozzle, so after each change the controller waits for that fiber to reach the camera (50 mm / v2), plus 2 s settle and 3 s of averaging. Then it multiplies the trim by (measured/target)^(2·gain). Trim stays between 0.5 and 2.
+3. **Safety:** setpoint clamped to 0–60 RPM, rate-limited to 2 RPM/s, and held when d2, v1 or the target is missing.
+
+Every 0.5 s a row is logged to the **LIVE MODEL DATA** section of the CSV export, so each run can be re-analyzed on the model comparison page (docs/index.html).
+
+Model constants, camera distance, trim gain and rate limit are on the **Advanced** tab and are saved with the calibration data. In simulation with the true η off by 25%, the diameter settled within ±5% of the target in about 47 s and finished within 0.1% (tests/test_live_model.py).
 ## Validation
 
 ```bash
@@ -164,7 +181,8 @@ This runs inside the normal dashboard while hardware control operates. It uses t
 existing camera connection; do not run the standalone recorder simultaneously.
 It does not affect the bottom-camera detector or command motors/heater.
 
-1. Open the Extruder exit tab and enable **Track upper cut end (full frame)**.
+1. Cut-end tracking is always on. Its settings are under **Advanced > Cameras > Extruder exit**;
+   the full-frame preview is shown with the other camera images.
 2. Adjust ROI left/right percentages so the green vertical strip sits INSIDE the
    stick width, with clear background above its upper end. The full-height preview
    is separate from the cropped width preview. Scroll down if controls are offscreen.
@@ -172,11 +190,19 @@ It does not affect the bottom-camera detector or command motors/heater.
    the red horizontal line follows the actual upper end. It must visibly match the
    physical end; a tracking status of ok is not a metrology guarantee. Transparent
    glue or glare may require different lighting. No boundary means missing data.
-4. Enter independently calibrated **vertical mm/pixel**. Divide a known vertical
-   distance at the stick plane by its pixel separation in an image at the SAME
-   capture resolution. Do not use screen-preview pixels or sensor pixel pitch.
+4. Set the **vertical mm/pixel**. It is saved to `calibration.local.yaml` and reloaded
+   at the next launch. Pick one:
+   - **Vertical = horizontal mm/px** copies this camera's horizontal calibration. This is
+     right only if the camera's pixels are square at the capture resolution.
+   - **Calibrate vertical (wire laid horizontally)** measures the same reference wire
+     turned 90 degrees, in the same plane as the stick, and sets vertical = diameter /
+     thickness in rows. The status line shows vertical/horizontal: about 1.00 means
+     square pixels; about 0.75 means the camera squeezes a 16:9 sensor into 640x480.
+   - Type a value measured some other way, such as a ruler's known vertical distance
+     divided by its pixel separation at the SAME capture resolution. A typed value
+     applies to this session only.
    Zero still records pixel position but leaves physical position/velocity blank.
-   Tracking settings must be entered each launch and are included in the CSV.
+   Other tracking settings must be entered each launch and are included in the CSV.
 5. Click **Start / stop camera recording** before the trial. Confirm the red line
    moves with the end and the numeric y position changes. Stop recording afterward
    and export before closing, as usual. Both CSV files save to Desktop.
@@ -195,6 +221,25 @@ motion before using estimates for model fitting. Exported positions allow offlin
 refitting even if speed is missing. This version does not save video; inspect the
 live overlay and a short exported test before committing to a full experiment.
 
+### Checking the vertical scale offline (`pixel_aspect.py`)
+
+Cheap USB microscopes (for example the Cainda X10 or the 2MP 1920x1080 B10) can make
+640x480 either by cropping/binning the sensor (square pixels, vertical = horizontal)
+or by stretching a 16:9 sensor image (vertical = 0.75 x horizontal). Specifications
+do not say which, so measure it. Save a frame with **Save full-resolution calibration
+image to Desktop**, then (with FrED closed for `modes`):
+
+```bash
+python3 pixel_aspect.py modes --source 1 --horizontal 0.0207358   # resolutions the camera delivers
+python3 pixel_aspect.py circle ball.png --horizontal 0.0207358     # any round object, size not needed
+python3 pixel_aspect.py wire --vertical-image v.png --horizontal-image h.png --horizontal 0.0207358
+python3 pixel_aspect.py wire --horizontal-image h.png --reference-mm 0.94
+```
+
+The circle and two-image wire checks use only ratios, so they cancel the object's true
+size and most edge-detection bias. Keep the object in the same plane as the stick and
+do not change resolution, zoom, or focus between calibration and the run.
+
 ### Horizontal cut-end edges
 
 The live cut-end tracker now uses vertical Sobel gradients on the original grayscale
@@ -208,7 +253,10 @@ The CSV `end_threshold` now records gradient strength for this detector version.
 ### Current end detector: topmost three white pixels
 
 The current live tracker replaces Sobel/edge detection with a direct brightness test
-on the original grayscale image. It selects the topmost row inside the horizontal
+on the full, uncropped grayscale frame AFTER this camera's enabled Erode, Dilate and
+Gaussian blur filters (the same filters as the diameter image; the diameter binary
+threshold and half-height crop are not applied). Coordinates are unchanged by these
+filters. The end-tracking preview shows this filtered image. It selects the topmost row inside the horizontal
 ROI containing at least THREE CONSECUTIVE pixels at or above the brightness threshold.
 Default threshold is 200 (0 black to 255 white). No dark/light polarity selection is
 used. Use a dark background and keep other bright objects outside the green strip.
