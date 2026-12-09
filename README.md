@@ -122,6 +122,23 @@ edges; use a clean contrasting background and approximately vertical fiber. Vali
 against known wires before treating it as a metrology instrument. Raw images are not
 archived by this version; pixel widths, calibration, and processing settings are exported.
 
+## Live model and automatic diameter control
+
+The Run tab shows the live comparison between the Dec 4 mass-flow model and what the cameras measure:
+
+- **v1** (glue-stick speed): from the cut-end tracking slope over the last 20 s, or extruder RPM × 2.0 mm/rev when tracking has no steady reading.
+- **d1**: the extruder-exit camera median, or the set stick value when that camera has no reading.
+- **d2 measured vs d2 predicted**: the downstream camera median against $d_2 = d_1\sqrt{k\,v_1/v_2}$ with k = 1.291 and spool efficiency η = 0.327 (Dec 4 fit).
+
+Turn on **Auto diameter control** to let the spool speed follow the target diameter:
+
+1. **Feedforward:** spool RPM = k·v1·(d1/target)² / (η·π·D/60), with D = 15.2 mm spool diameter.
+2. **Delay-aware trim:** the bottom camera sits about 50 mm below the nozzle, so after each change the controller waits for that fiber to reach the camera (50 mm / v2), plus 2 s settle and 3 s of averaging. Then it multiplies the trim by (measured/target)^(2·gain). Trim stays between 0.5 and 2.
+3. **Safety:** setpoint clamped to 0–60 RPM, rate-limited to 2 RPM/s, and held when d2, v1 or the target is missing.
+
+Every 0.5 s a row is logged to the **LIVE MODEL DATA** section of the CSV export, so each run can be re-analyzed on the model comparison page (docs/index.html).
+
+Model constants, camera distance, trim gain and rate limit are on the **Advanced** tab and are saved with the calibration data. In simulation with the true η off by 25%, the diameter settled within ±5% of the target in about 47 s and finished within 0.1% (tests/test_live_model.py).
 ## Validation
 
 ```bash
@@ -164,7 +181,8 @@ This runs inside the normal dashboard while hardware control operates. It uses t
 existing camera connection; do not run the standalone recorder simultaneously.
 It does not affect the bottom-camera detector or command motors/heater.
 
-1. Open the Extruder exit tab and enable **Track upper cut end (full frame)**.
+1. Cut-end tracking is always on. Its settings are under **Advanced > Cameras > Extruder exit**;
+   the full-frame preview is shown with the other camera images.
 2. Adjust ROI left/right percentages so the green vertical strip sits INSIDE the
    stick width, with clear background above its upper end. The full-height preview
    is separate from the cropped width preview. Scroll down if controls are offscreen.

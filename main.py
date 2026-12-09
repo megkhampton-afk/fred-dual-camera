@@ -50,6 +50,8 @@ def hardware_control(gui: UserInterface, stop_event: threading.Event) -> None:
                 spooler.dc_motor_open_loop_control(current_time)                
             elif gui.dc_motor_close_loop_enabled and not gui.dc_motor_open_loop_enabled:
                 spooler.dc_motor_close_loop_control(current_time)
+            else:
+                spooler.hold_stopped()
             
             # Heater Control Logic
             if gui.heater_open_loop_enabled and not gui.device_started:  

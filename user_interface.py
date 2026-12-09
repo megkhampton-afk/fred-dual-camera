@@ -1,15 +1,257 @@
 from pathlib import Path
+import math
+import tempfile
 import threading
-from typing import Tuple
-from PyQt5.QtWidgets import QApplication, QWidget, QGridLayout, QLabel, QDoubleSpinBox, QSlider, QPushButton, QMessageBox, QLineEdit, QCheckBox, QVBoxLayout, QHBoxLayout, QTabWidget, QScrollArea
-from PyQt5.QtCore import QTimer, Qt, pyqtSignal, QObject, QStandardPaths
-from PyQt5.QtGui import QPixmap, QImage, QFont
+from PyQt5.QtWidgets import (QApplication, QWidget, QGridLayout, QLabel, QDoubleSpinBox, QSlider, QPushButton,
+                             QMessageBox, QLineEdit, QCheckBox, QVBoxLayout, QHBoxLayout, QTabWidget, QScrollArea,
+                             QFrame, QSizePolicy, QAbstractSpinBox, QComboBox, QAbstractSlider, QScrollBar,
+                             QAbstractScrollArea)
+from PyQt5.QtCore import (QTimer, Qt, pyqtSignal, QObject, QStandardPaths, QRectF, QPointF, QSize, QEvent,
+                          QCoreApplication)
+from PyQt5.QtGui import QFont, QFontDatabase, QPainter, QColor, QPen, QPixmap, QPalette, QWheelEvent
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
 from database import Database
 from fiber_camera import FiberCamera
 from camera_config import load_cameras
+from live_model import SETTINGS, DiameterController, LiveSignals, ModelSettings, estimate
+
+FOREGROUND, MUTED, BORDER, SUBTLE, PRIMARY = '#09090b', '#71717a', '#e4e4e7', '#f4f4f5', '#18181b'
+FONT_FAMILIES = ('Segoe UI', 'Inter', 'Noto Sans', 'DejaVu Sans', 'Liberation Sans', 'Arial')
+DASH = '\u2014'
+
+STYLE = """
+QWidget#Page { background: #fafafa; }
+QWidget#Transparent { background: transparent; }
+QScrollArea { background: transparent; border: none; }
+QScrollArea > QWidget#qt_scrollarea_viewport { background: transparent; }
+QFrame#Header { background: #ffffff; border: none; border-bottom: 1px solid #e4e4e7; }
+QFrame#Footer { background: #ffffff; border: none; border-top: 1px solid #e4e4e7; }
+QLabel { color: #09090b; font-size: 13px; }
+QLabel#AppTitle { font-size: 17px; font-weight: 600; }
+QLabel#Muted { color: #71717a; font-size: 12px; }
+QLabel#CardTitle { font-size: 14px; font-weight: 600; }
+QLabel#Section { color: #3f3f46; font-size: 12px; font-weight: 600; }
+QLabel#Field { color: #3f3f46; }
+QLabel#Value { font-weight: 600; }
+QLabel#MetricCaption { color: #71717a; font-size: 12px; }
+QLabel#MetricValue { font-size: 22px; font-weight: 600; }
+QLabel#Image { background: #f4f4f5; border: 1px solid #e4e4e7; border-radius: 6px; color: #a1a1aa; font-size: 12px; }
+QLabel#Pill { background: #ffffff; color: #3f3f46; border: 1px solid #e4e4e7; border-radius: 11px; padding: 2px 10px; font-size: 12px; font-weight: 500; }
+QLabel#Pill[tone="good"] { background: #f0fdf4; color: #15803d; border-color: #bbf7d0; }
+QLabel#Pill[tone="warn"] { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+QFrame#Card { background: #ffffff; border: 1px solid #e4e4e7; border-radius: 8px; }
+QFrame#Tile { background: #fafafa; border: 1px solid #f4f4f5; border-radius: 6px; }
+QFrame#Separator { background: #f4f4f5; border: none; max-height: 1px; min-height: 1px; }
+QPushButton { background: #ffffff; color: #09090b; border: 1px solid #e4e4e7; border-radius: 6px;
+              padding: 7px 14px; font-size: 13px; font-weight: 500; }
+QPushButton:hover { background: #f4f4f5; }
+QPushButton:pressed { background: #e4e4e7; }
+QPushButton:disabled { background: #fafafa; color: #a1a1aa; }
+QPushButton[variant="primary"] { background: #18181b; color: #fafafa; border-color: #18181b; }
+QPushButton[variant="primary"]:hover { background: #27272a; }
+QPushButton[variant="primary"]:disabled { background: #a1a1aa; border-color: #a1a1aa; color: #fafafa; }
+QPushButton[variant="destructive"] { background: #dc2626; color: #ffffff; border-color: #dc2626; }
+QPushButton[variant="destructive"]:hover { background: #b91c1c; }
+QDoubleSpinBox, QLineEdit { background: #ffffff; color: #09090b; border: 1px solid #e4e4e7; border-radius: 6px;
+                            padding: 4px 8px; min-height: 22px; font-size: 13px;
+                            selection-background-color: #18181b; selection-color: #fafafa; }
+QDoubleSpinBox:focus, QLineEdit:focus { border: 1px solid #71717a; }
+QDoubleSpinBox:disabled { background: #fafafa; color: #a1a1aa; }
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width: 18px; border: none; background: transparent; }
+QTabWidget::pane { border: none; }
+QTabWidget::tab-bar { left: 0px; }
+QTabBar::tab { background: #f4f4f5; color: #71717a; border: 3px solid #f4f4f5; padding: 4px 16px;
+               font-size: 13px; font-weight: 500; }
+QTabBar::tab:first { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }
+QTabBar::tab:last { border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
+QTabBar::tab:selected { background: #ffffff; color: #09090b; border-radius: 6px; }
+QTabBar::tab:hover:!selected { color: #09090b; }
+QCheckBox { spacing: 8px; font-size: 13px; color: #09090b; }
+QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #a1a1aa; border-radius: 4px; background: #ffffff; }
+QCheckBox::indicator:checked { background: #18181b; border-color: #18181b; image: url(%CHECK%); }
+QCheckBox::indicator:disabled { background: #f4f4f5; border-color: #d4d4d8; }
+QSlider::groove:horizontal { height: 4px; background: #e4e4e7; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: #18181b; border-radius: 2px; }
+QSlider::sub-page:horizontal:disabled { background: #a1a1aa; }
+QSlider::handle:horizontal { background: #ffffff; border: 1px solid #18181b; width: 14px; height: 14px;
+                             margin: -6px 0; border-radius: 8px; }
+QSlider::handle:horizontal:disabled { border-color: #a1a1aa; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: #d4d4d8; border-radius: 3px; min-height: 30px; }
+QScrollBar::handle:horizontal { background: #d4d4d8; border-radius: 3px; min-width: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QToolTip { background: #18181b; color: #fafafa; border: none; padding: 4px 8px; }
+"""
+
+
+def check_icon_path():
+    """Checkbox tick rendered once to PNG, so it works without the Qt SVG plugin."""
+    path = Path(tempfile.gettempdir()) / 'fred_ui_check.png'
+    if not path.exists():
+        pixmap = QPixmap(32, 32)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor('#fafafa'), 4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPolyline(QPointF(8, 17), QPointF(14, 23), QPointF(25, 10))
+        painter.end()
+        pixmap.save(str(path), 'PNG')
+    return path.as_posix()
+
+
+def repolish(widget):
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+
+
+def label(text='', name=None, wrap=False):
+    widget = QLabel(text)
+    if name:
+        widget.setObjectName(name)
+    widget.setWordWrap(wrap)
+    return widget
+
+
+def button(text, slot, variant=None):
+    widget = QPushButton(text)
+    widget.setCursor(Qt.PointingHandCursor)
+    if variant:
+        widget.setProperty('variant', variant)
+    widget.clicked.connect(lambda checked=False: slot())
+    return widget
+
+
+def spinbox(low, high, value, decimals, step):
+    widget = QDoubleSpinBox()
+    widget.setRange(low, high)
+    widget.setDecimals(decimals)
+    widget.setSingleStep(step)
+    widget.setValue(value)
+    return widget
+
+
+def card(title=None, subtitle=None, action=None):
+    frame = QFrame()
+    frame.setObjectName('Card')
+    layout = QVBoxLayout(frame)
+    layout.setContentsMargins(16, 14, 16, 14)
+    layout.setSpacing(10)
+    if title or subtitle:
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        heading = QVBoxLayout()
+        heading.setSpacing(2)
+        if title:
+            heading.addWidget(label(title, 'CardTitle'))
+        if subtitle:
+            heading.addWidget(label(subtitle, 'Muted', wrap=True))
+        header.addLayout(heading, 1)
+        if action is not None:
+            header.addWidget(action, 0, Qt.AlignVCenter)
+        layout.addLayout(header)
+    return frame, layout
+
+
+def scrolling(widget):
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    widget.setObjectName('Transparent')
+    area.setWidget(widget)
+    return area
+
+
+def tabs():
+    widget = QTabWidget()
+    widget.setDocumentMode(True)
+    widget.tabBar().setDrawBase(False)
+    return widget
+
+
+def fit_current_page(tab_widget):
+    """Size a QTabWidget to its current page instead of its largest page (QTabWidget uses the largest)."""
+    def update(index):
+        page = tab_widget.widget(index)
+        if page is not None:
+            tab_widget.setFixedHeight(tab_widget.tabBar().sizeHint().height() + page.sizeHint().height() + 4)
+    tab_widget.currentChanged.connect(update)
+    update(tab_widget.currentIndex())
+
+
+def number(value, digits, unit=''):
+    if value is None or not math.isfinite(value):
+        return DASH
+    return f'{value:.{digits}f} {unit}'.strip()
+
+
+class Switch(QCheckBox):
+    """A QCheckBox drawn as a sliding switch."""
+    TRACK_W, TRACK_H = 36, 20
+
+    def sizeHint(self):
+        return QSize(self.TRACK_W + 10 + self.fontMetrics().horizontalAdvance(self.text()), 26)
+
+    def hitButton(self, position):
+        return self.rect().contains(position)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        track = QRectF(0, (self.height() - self.TRACK_H) / 2, self.TRACK_W, self.TRACK_H)
+        on, enabled = self.isChecked(), self.isEnabled()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(PRIMARY if on else BORDER) if enabled else QColor('#d4d4d8'))
+        painter.drawRoundedRect(track, self.TRACK_H / 2, self.TRACK_H / 2)
+        painter.setBrush(QColor('#ffffff'))
+        knob = self.TRACK_H - 4
+        x = track.right() - knob - 2 if on else track.left() + 2
+        painter.drawEllipse(QRectF(x, track.top() + 2, knob, knob))
+        painter.setPen(QColor(FOREGROUND if enabled else '#a1a1aa'))
+        painter.setFont(self.font())
+        painter.drawText(QRectF(self.TRACK_W + 10, 0, self.width() - self.TRACK_W - 10, self.height()),
+                         Qt.AlignVCenter | Qt.AlignLeft, self.text())
+
+
+def is_value_widget(widget):
+    if isinstance(widget, (QAbstractSpinBox, QComboBox)):
+        return True
+    return isinstance(widget, QAbstractSlider) and not isinstance(widget, QScrollBar)
+
+
+class WheelGuard(QObject):
+    """Application-wide filter: the mouse wheel never changes a value; it scrolls the page instead.
+
+    Value widgets also get Qt.StrongFocus (click or Tab only), including widgets created later,
+    which are caught by their Polish event.
+    """
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind == QEvent.Polish and is_value_widget(watched):
+            watched.setFocusPolicy(Qt.StrongFocus)
+        elif kind == QEvent.Wheel and is_value_widget(watched):
+            parent = watched.parentWidget()
+            while parent is not None:
+                if isinstance(parent, QAbstractScrollArea):
+                    copy = QWheelEvent(event.posF(), event.globalPosF(), event.pixelDelta(), event.angleDelta(),
+                                       event.buttons(), event.modifiers(), event.phase(), event.inverted())
+                    copy.ignore()
+                    QCoreApplication.sendEvent(parent.viewport(), copy)
+                    if copy.isAccepted():
+                        break
+                parent = parent.parentWidget()
+            return True
+        return False
+
+    @staticmethod
+    def apply(root):
+        for widget in root.findChildren(QWidget):
+            if is_value_widget(widget):
+                widget.setFocusPolicy(Qt.StrongFocus)
 
 
 class MessageBridge(QObject):
@@ -18,28 +260,31 @@ class MessageBridge(QObject):
 
 class UserInterface():
     """"Graphical User Interface Class"""
+    READOUT_INTERVAL_MS = 500
+
     def __init__(self) -> None:
         self.app = QApplication([])
-        self.app.setFont(QFont('Arial', 9))
+        families = set(QFontDatabase().families())
+        family = next((name for name in FONT_FAMILIES if name in families), self.app.font().family())
+        self.app.setFont(QFont(family, 10))
+        self.app.setStyle('Fusion')
+        palette = self.app.palette()
+        palette.setColor(QPalette.Window, QColor('#fafafa'))
+        palette.setColor(QPalette.Base, QColor('#ffffff'))
+        palette.setColor(QPalette.Highlight, QColor(PRIMARY))
+        self.app.setPalette(palette)
+        self.app.setStyleSheet(STYLE.replace('%CHECK%', check_icon_path()))
+        self.wheel_guard = WheelGuard()
+        self.app.installEventFilter(self.wheel_guard)
+
         self.window = QScrollArea()
         self.window.setWidgetResizable(True)
+        self.window.setFrameShape(QFrame.NoFrame)
         self.content = QWidget()
+        self.content.setObjectName('Page')
         self.window.setWidget(self.content)
         self.messages = MessageBridge()
         self.messages.message.connect(lambda title, message: QMessageBox.information(self.window, title, message))
-        self.layout = QGridLayout()
-        for column, stretch in [(0, 4), (6, 2), (8, 4), (9, 2)]:
-            self.layout.setColumnStretch(column, stretch)
-
-        self.motor_plot, self.temperature_plot, self.diameter_plot = self.add_plots()
-        self.target_diameter = self.add_diameter_controls()
-        self.extrusion_motor_speed = self.add_motor_controls()
-        self.target_temperature_label, self.target_temperature, \
-            self.temperature_kp, self.temperature_ki, self.temperature_kd = self.add_temperature_controls()
-        self.fan_duty_cycle_label, self.fan_duty_cycle = self.add_fan_controls()
-        self.heater_open_loop_pwm_label, self.heater_open_loop_pwm = self.add_heater_open_loop_pwm_control()
-        self.dc_motor_pwm_label, self.dc_motor_pwm = self.add_dc_motor_controls()
-        self.motor_setpoint, self.motor_kp, self.motor_ki, self.motor_kd = self.add_motor_pid_controls()
 
         self.hardware_ready = False
         self.hardware_status = "Hardware not initialized"
@@ -54,121 +299,532 @@ class UserInterface():
         self.break_level2_enabled = False
         self.break_level3_enabled = False
 
+        # Live model shared with the camera loop (GUI thread) and the spooler (hardware thread).
+        self.live = LiveSignals()
+        self.model_settings = ModelSettings.load(Database.get_calibration_data)
+        self.diameter_control = DiameterController(self.model_settings, self.live)
+        self.diameter_control_enabled = False
+
+        self.motor_plot = self.Plot("Spool motor", "Speed (RPM)")
+        self.temperature_plot = self.Plot("Temperature", "Temperature (C)")
+        self.diameter_plot = self.Plot("Fiber diameter (d2)", "Diameter (mm)")
+
+        self.target_diameter = spinbox(0.3, 0.6, 0.35, 2, 0.01)
+        self.motor_setpoint = spinbox(0, 60, 30, 1, 1)
+        self.extrusion_motor_speed = spinbox(0.0, 20.0, 0.0, 2, 0.1)
+        self.target_temperature_label = label('95 \u00b0C', 'Value')
+        self.target_temperature = QSlider(Qt.Horizontal)
+        self.target_temperature.setRange(65, 150)
+        self.target_temperature.setValue(95)
+        self.target_temperature.valueChanged.connect(self.update_temperature_slider_label)
+        self.temperature_kp = spinbox(0.0, 2.0, 1.0, 5, 0.001)
+        self.temperature_ki = spinbox(0.0, 2.0, 0.001, 5, 0.001)
+        self.temperature_kd = spinbox(0.0, 2.0, 0.05, 5, 0.001)
+        self.motor_kp = spinbox(0, 10, 0.5, 3, 0.01)
+        self.motor_ki = spinbox(0, 10, 0.5, 3, 0.01)
+        self.motor_kd = spinbox(0, 10, 0.05, 3, 0.01)
+        self.fan_duty_cycle_label = label('30 %', 'Value')
+        self.fan_duty_cycle = QSlider(Qt.Horizontal)
+        self.fan_duty_cycle.setRange(0, 100)
+        self.fan_duty_cycle.setValue(30)
+        self.fan_duty_cycle.valueChanged.connect(self.update_fan_slider_label)
+        self.heater_open_loop_pwm_label = label('Heater open-loop PWM (%)', 'Field')
+        self.heater_open_loop_pwm = spinbox(0, 100, 0, 0, 1)
+        self.dc_motor_pwm_label = label('Spool open-loop PWM (%)', 'Field')
+        self.dc_motor_pwm = spinbox(0, 100, 0, 0, 1)
+        self.csv_filename = QLineEdit('fred_run')
+        self.csv_filename.setPlaceholderText('Export name')
+
         self.cameras = [FiberCamera(self.target_diameter, self, config) for config in load_cameras()]
         self.fiber_camera, self.extruder_camera = self.cameras
-        self.camera_tabs = QTabWidget()
+        self.camera_summary = label('Both cameras: waiting for frames', 'Muted', wrap=True)
+        self.hardware_label = label('', 'Muted', wrap=True)
+
+        page = QVBoxLayout(self.content)
+        page.setContentsMargins(0, 0, 0, 0)
+        page.setSpacing(0)
+        page.addWidget(self.build_header())
+        body = QHBoxLayout()
+        body.setContentsMargins(16, 14, 16, 14)
+        body.setSpacing(16)
+        self.main_tabs = tabs()
+        self.main_tabs.setFixedWidth(540)
+        self.run_tab = scrolling(self.build_run_tab())
+        self.advanced_tab = scrolling(self.build_advanced_tab())
+        self.main_tabs.addTab(self.run_tab, 'Run')
+        self.main_tabs.addTab(self.advanced_tab, 'Advanced')
+        body.addWidget(self.main_tabs)
+        body.addWidget(self.build_monitor(), 1)
+        page.addLayout(body, 1)
+        page.addWidget(self.build_footer())
+
+        self.readout_timer = QTimer()
+        self.readout_timer.setInterval(self.READOUT_INTERVAL_MS)
+        self.readout_timer.timeout.connect(self.update_readout)
+        self.update_readout(0.0)
+
+        self.window.setWindowTitle("MIT FrED")
+        self.window.setGeometry(100, 100, 1400, 900)
+        self.content.setMinimumSize(1280, 800)
+        self.window.setAutoFillBackground(True)
+        WheelGuard.apply(self.content)
+
+    # Layout -----------------------------------------------------------------------------------------------
+
+    def build_header(self):
+        header = QFrame()
+        header.setObjectName('Header')
+        layout = QHBoxLayout(header)
+        layout.setContentsMargins(20, 10, 20, 10)
+        layout.setSpacing(8)
+        layout.addWidget(label('MIT FrED', 'AppTitle'))
+        layout.addWidget(label('Fiber extrusion  \u00b7  live diameter model', 'Muted'))
+        layout.addStretch(1)
+        self.hardware_pill = label('', 'Pill')
+        self.recording_pill = label('', 'Pill')
+        self.mode_pill = label('', 'Pill')
+        for pill in (self.mode_pill, self.recording_pill, self.hardware_pill):
+            layout.addWidget(pill)
+        return header
+
+    def build_footer(self):
+        footer = QFrame()
+        footer.setObjectName('Footer')
+        layout = QHBoxLayout(footer)
+        layout.setContentsMargins(20, 6, 20, 6)
+        layout.setSpacing(24)
+        layout.addWidget(self.hardware_label, 1)
+        layout.addWidget(self.camera_summary, 1)
+        return footer
+
+    def build_run_tab(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 12, 6, 0)
+        layout.setSpacing(12)
+        layout.addWidget(self.build_readout_card())
+        layout.addWidget(self.build_spool_card())
+        layout.addWidget(self.build_process_card())
+        layout.addWidget(self.build_recording_card())
+        layout.addStretch(1)
+        return page
+
+    def build_readout_card(self):
+        frame, layout = card('Live model', 'Measured vs Model 1 \u00d7 k prediction, refreshed twice a second')
+        self.readout = {}
+        tiles = QHBoxLayout()
+        tiles.setSpacing(8)
+        for key, caption in [('d2', 'd2 measured'), ('d2_predicted', 'd2 predicted'), ('d2_error', 'Difference')]:
+            tile = QFrame()
+            tile.setObjectName('Tile')
+            tile_layout = QVBoxLayout(tile)
+            tile_layout.setContentsMargins(12, 8, 12, 10)
+            tile_layout.setSpacing(2)
+            tile_layout.addWidget(label(caption, 'MetricCaption'))
+            self.readout[key] = label(DASH, 'MetricValue')
+            tile_layout.addWidget(self.readout[key])
+            tiles.addWidget(tile, 1)
+        layout.addLayout(tiles)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(7)
+        grid.setColumnStretch(1, 1)
+        rows = [('v1', 'Stick speed v1'), ('d1', 'Stick diameter d1'), ('v2', 'Fiber speed v2'),
+                ('spool_rpm', 'Spool speed')]
+        for row, (key, caption) in enumerate(rows):
+            grid.addWidget(label(caption, 'Field'), row, 0)
+            self.readout[key] = label(DASH, 'Value')
+            grid.addWidget(self.readout[key], row, 1)
+            self.readout[key + '_detail'] = label('', 'Muted')
+            grid.addWidget(self.readout[key + '_detail'], row, 2, Qt.AlignRight)
+        layout.addLayout(grid)
+        separator = QFrame()
+        separator.setObjectName('Separator')
+        layout.addWidget(separator)
+        status = QHBoxLayout()
+        status.setSpacing(12)
+        status.addWidget(label('Controller', 'Field'), 0, Qt.AlignTop)
+        self.readout['status'] = label('', wrap=True)
+        status.addWidget(self.readout['status'], 1)
+        layout.addLayout(status)
+        return frame
+
+    def build_spool_card(self):
+        self.spool_button = button('Start spool', self.set_motor_close_loop, 'primary')
+        self.spool_button.setMinimumWidth(170)
+        frame, layout = card('Spool and diameter', action=self.spool_button)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(6)
+        grid.addWidget(label('Target diameter (mm)', 'Field'), 0, 0)
+        grid.addWidget(label('Spool setpoint (RPM)', 'Field'), 0, 1)
+        grid.addWidget(self.target_diameter, 1, 0)
+        grid.addWidget(self.motor_setpoint, 1, 1)
+        layout.addLayout(grid)
+        row = QHBoxLayout()
+        self.auto_control_toggle = Switch('Auto diameter control')
+        self.auto_control_toggle.setToolTip('Spool speed follows the live model; the bottom camera trims it.')
+        self.auto_control_toggle.toggled.connect(self.set_auto_diameter_control)
+        row.addWidget(self.auto_control_toggle)
+        row.addSpacing(8)
+        row.addWidget(label('model sets the spool speed; the bottom camera trims it', 'Muted'), 1)
+        layout.addLayout(row)
+        return frame
+
+    def build_process_card(self):
+        self.heater_button = button('Start heater + extruder', self.set_start_device, 'primary')
+        self.heater_button.setMinimumWidth(170)
+        frame, layout = card('Heater and extruder', action=self.heater_button)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        temperature = QHBoxLayout()
+        temperature.addWidget(label('Temperature setpoint', 'Field'))
+        temperature.addStretch(1)
+        temperature.addWidget(self.target_temperature_label)
+        grid.addLayout(temperature, 0, 0)
+        grid.addWidget(self.target_temperature, 1, 0)
+        grid.addWidget(label('Extruder speed (RPM)', 'Field'), 0, 1)
+        grid.addWidget(self.extrusion_motor_speed, 1, 1)
+        layout.addLayout(grid)
+        return frame
+
+    def build_recording_card(self):
+        frame, layout = card('Recording and export')
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.recording_button = button('Start recording', self.set_camera_feedback, 'primary')
+        row.addWidget(self.recording_button)
+        row.addWidget(self.csv_filename, 1)
+        export = button('Export CSV', self.set_download_csv)
+        export.setToolTip('Saves NAME.csv (hardware + live model) and NAME_cameras.csv to the Desktop.')
+        row.addWidget(export)
+        layout.addLayout(row)
+        return frame
+
+    def build_advanced_tab(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 12, 6, 0)
+        layout.setSpacing(12)
+
+        frame, card_layout = card('Cameras', 'Filters, edge detection, calibration and cut-end ROI for each station.')
+        self.camera_tabs = tabs()
         for camera in self.cameras:
             self.camera_tabs.addTab(self.make_camera_panel(camera), camera.config['label'])
-        self.layout.addWidget(self.camera_tabs, 1, 8, 22, 1)
-        self.camera_summary = QLabel('Both cameras: waiting for frames')
-        self.camera_summary.setWordWrap(True)
-        self.layout.addWidget(self.camera_summary, 23, 8)
-        self.csv_filename = QLineEdit('fred_run')
-        self.layout.addWidget(self.csv_filename, 25, 8)
-        self.layout.addWidget(QLabel('Export name (hardware + camera CSV files)'), 24, 8)
+        fit_current_page(self.camera_tabs)
+        card_layout.addWidget(self.camera_tabs)
+        layout.addWidget(frame)
 
-        self.hardware_label = QLabel()
-        self.hardware_label.setWordWrap(True)
-        self.layout.addWidget(self.hardware_label, 26, 8)
-        self.add_buttons()
+        layout.addWidget(self.build_model_settings_card())
 
-        self.content.setLayout(self.layout)
-        self.window.setWindowTitle("MIT FrED")
-        self.window.setGeometry(100, 100, 1600, 1000)
-        self.content.setMinimumSize(1450, 950)
-        self.window.setAutoFillBackground(True)
+        frame, card_layout = card('Spool motor PID')
+        card_layout.addLayout(self.gain_row([('Kp', self.motor_kp), ('Ki', self.motor_ki), ('Kd', self.motor_kd)]))
+        layout.addWidget(frame)
+
+        frame, card_layout = card('Temperature PID')
+        card_layout.addLayout(self.gain_row([('Kp', self.temperature_kp), ('Ki', self.temperature_ki),
+                                             ('Kd', self.temperature_kd)]))
+        layout.addWidget(frame)
+
+        frame, card_layout = card('Fan and open-loop control', 'Open-loop modes bypass the PID loops above.')
+        fan = QHBoxLayout()
+        fan.addWidget(label('Fan duty cycle', 'Field'))
+        fan.addStretch(1)
+        fan.addWidget(self.fan_duty_cycle_label)
+        card_layout.addLayout(fan)
+        card_layout.addWidget(self.fan_duty_cycle)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        self.heater_open_loop_button = button('Start heater open loop', self.set_heater_open_loop)
+        self.dc_motor_open_loop_button = button('Start spool open loop', self.set_dc_motor_open_loop)
+        grid.addWidget(self.heater_open_loop_pwm_label, 0, 0)
+        grid.addWidget(self.heater_open_loop_pwm, 1, 0)
+        grid.addWidget(self.heater_open_loop_button, 1, 1)
+        grid.addWidget(self.dc_motor_pwm_label, 2, 0)
+        grid.addWidget(self.dc_motor_pwm, 3, 0)
+        grid.addWidget(self.dc_motor_open_loop_button, 3, 1)
+        card_layout.addLayout(grid)
+        layout.addWidget(frame)
+        layout.addStretch(1)
+        return page
+
+    @staticmethod
+    def gain_row(gains):
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(4)
+        for column, (name, control) in enumerate(gains):
+            grid.addWidget(label(name, 'Field'), 0, column)
+            grid.addWidget(control, 1, column)
+            grid.setColumnStretch(column, 1)
+        return grid
+
+    def build_model_settings_card(self):
+        frame, layout = card('Live model settings', 'Applied immediately. Save to keep them for the next launch '
+                                                    '(calibration.local.yaml).')
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(0, 1)
+        self.model_setting_inputs = {}
+        for row, (attribute, _key, _default, text, unit, low, high, decimals) in enumerate(SETTINGS):
+            caption = label(text + (f' ({unit})' if unit else ''), 'Field', wrap=True)
+            control = spinbox(low, high, getattr(self.model_settings, attribute), decimals,
+                              10 ** -min(decimals, 2))
+            control.setMinimumWidth(130)
+            control.valueChanged.connect(lambda value, a=attribute: setattr(self.model_settings, a, value))
+            self.model_setting_inputs[attribute] = control
+            grid.addWidget(caption, row, 0)
+            grid.addWidget(control, row, 1)
+        layout.addLayout(grid)
+        row = QHBoxLayout()
+        self.model_settings_status = label('', 'Muted', wrap=True)
+        row.addWidget(self.model_settings_status, 1)
+        row.addWidget(button('Reload saved', self.load_model_settings))
+        row.addWidget(button('Save settings', self.save_model_settings, 'primary'))
+        layout.addLayout(row)
+        return frame
+
+    def build_monitor(self):
+        monitor = QWidget()
+        layout = QVBoxLayout(monitor)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+
+        frame, card_layout = card()
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(6)
+        downstream, extruder = self.fiber_camera, self.extruder_camera
+        columns = [('Bottom camera', downstream.status_label, [downstream.raw_image, downstream.processed_image]),
+                   ('Extruder exit', extruder.status_label, [extruder.raw_image, extruder.processed_image]),
+                   ('Cut end (full frame)', extruder.end_status, [extruder.end_image])]
+        for column, (title, status, images) in enumerate(columns):
+            grid.addWidget(label(title, 'CardTitle'), 0, column)
+            status.setObjectName('Muted')
+            status.setWordWrap(True)
+            status.setMinimumHeight(32)
+            status.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+            grid.addWidget(status, 1, column)
+            for row, image in enumerate(images):
+                image.setObjectName('Image')
+                image.setAlignment(Qt.AlignCenter)
+                image.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+                image.setMinimumSize(120, 90)
+                grid.addWidget(image, 2 + row, column, 2 if len(images) == 1 else 1, 1)
+            grid.setColumnStretch(column, 1)
+        grid.setRowStretch(2, 1)
+        grid.setRowStretch(3, 1)
+        card_layout.addLayout(grid)
+        layout.addWidget(frame, 5)
+
+        extruder.plot = self.Plot('Extruder exit width (d1)', 'Width (mm)')
+        extruder.plot.setpoint_line.set_visible(False)
+        extruder.plot.setpoint_line.set_label('_nolegend_')
+        extruder.plot.show_legend()
+        frame, card_layout = card()
+        plots = QGridLayout()
+        plots.setSpacing(8)
+        for index, plot in enumerate([self.diameter_plot, extruder.plot, self.motor_plot, self.temperature_plot]):
+            plot.setMinimumHeight(170)
+            plots.addWidget(plot, index // 2, index % 2)
+        card_layout.addLayout(plots)
+        layout.addWidget(frame, 6)
+        return monitor
 
     def make_camera_panel(self, camera):
         panel = QWidget()
+        panel.setObjectName('Transparent')
         layout = QVBoxLayout(panel)
-        layout.setSpacing(4)
-        layout.addWidget(camera.status_label)
-        layout.addWidget(QLabel('Raw image (detected edges overlaid)'))
-        layout.addWidget(camera.raw_image)
-        layout.addWidget(QLabel('Processed image'))
-        layout.addWidget(camera.processed_image)
-        for label, attribute in [('Erode', 'erode_enabled'), ('Dilate', 'dilate_enabled'),
-                                 ('Gaussian blur', 'gaussian_enabled'), ('Binary threshold', 'binary_enabled'),
-                                 ('Use binary for edges', 'use_binary_for_edges')]:
-            checkbox = QCheckBox(label)
+        layout.setContentsMargins(0, 12, 0, 0)
+        layout.setSpacing(10)
+        filters = QGridLayout()
+        filters.setHorizontalSpacing(16)
+        filters.setVerticalSpacing(6)
+        for index, (text, attribute) in enumerate([('Erode', 'erode_enabled'), ('Dilate', 'dilate_enabled'),
+                                                   ('Gaussian blur', 'gaussian_enabled'),
+                                                   ('Binary threshold', 'binary_enabled'),
+                                                   ('Use binary for edges', 'use_binary_for_edges')]):
+            checkbox = QCheckBox(text, panel)
             checkbox.setChecked(getattr(camera, attribute))
             if camera.camera_id == "downstream" and attribute == "use_binary_for_edges":
                 checkbox.setEnabled(False)
             checkbox.toggled.connect(lambda checked, c=camera, a=attribute: setattr(c, a, checked))
-            layout.addWidget(checkbox)
-        for label, attribute, low, high in [('Canny lower', 'canny_lower', 0, 150),
-                                           ('Canny upper', 'canny_upper', 150, 500),
-                                           ('Hough threshold', 'hough_threshold', 5, 500)]:
-            row = QHBoxLayout()
+            filters.addWidget(checkbox, index // 3, index % 3)
+        layout.addWidget(label('Filters', 'Section'))
+        layout.addLayout(filters)
+
+        layout.addWidget(label('Edge detection', 'Section'))
+        sliders = QGridLayout()
+        sliders.setHorizontalSpacing(12)
+        sliders.setVerticalSpacing(6)
+        sliders.setColumnStretch(1, 1)
+        for row, (text, attribute, low, high) in enumerate([('Canny lower', 'canny_lower', 0, 150),
+                                                            ('Canny upper', 'canny_upper', 150, 500),
+                                                            ('Hough threshold', 'hough_threshold', 5, 500)]):
             slider = QSlider(Qt.Horizontal)
             slider.setRange(low, high)
             slider.setValue(getattr(camera, attribute))
             if camera.camera_id == "downstream":
                 slider.setEnabled(False)
                 slider.setToolTip("Original bottom-camera detection uses fixed thresholds.")
-            value = QLabel(str(slider.value()))
+            value = label(str(slider.value()), 'Value')
+            value.setMinimumWidth(32)
+            value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             slider.valueChanged.connect(lambda v, c=camera, a=attribute, l=value: (setattr(c, a, v), l.setText(str(v))))
-            row.addWidget(QLabel(label))
-            row.addWidget(slider)
-            row.addWidget(value)
-            layout.addLayout(row)
+            sliders.addWidget(label(text, 'Field'), row, 0)
+            sliders.addWidget(slider, row, 1)
+            sliders.addWidget(value, row, 2)
+        layout.addLayout(sliders)
+        if camera.camera_id == 'downstream':
+            layout.addWidget(label('The bottom camera keeps the original fixed thresholds (100 / 250 / 30). '
+                                   'It is the diameter feedback source.', 'Muted', wrap=True))
+
+        layout.addWidget(label('Calibration', 'Section'))
         row = QHBoxLayout()
-        reference = QDoubleSpinBox()
-        reference.setRange(0.001, 100)
-        reference.setDecimals(3)
-        reference.setValue(0.94)
-        row.addWidget(QLabel('Reference wire (mm)'))
+        row.setSpacing(8)
+        reference = spinbox(0.001, 100, 0.94, 3, 0.01)
+        row.addWidget(label('Reference wire (mm)', 'Field'))
         row.addWidget(reference)
-        layout.addLayout(row)
+        row.addStretch(1)
         calibrate = QPushButton('Calibrate this camera')
         calibrate.clicked.connect(lambda checked=False, c=camera, r=reference: c.calibrate(r.value()))
-        layout.addWidget(calibrate)
+        row.addWidget(calibrate)
+        layout.addLayout(row)
         if camera.camera_id == 'extruder_exit':
-            tracking_toggle = QCheckBox('Track upper cut end (full frame)')
-            tracking_toggle.toggled.connect(lambda checked: setattr(camera, 'track_end', checked))
-            layout.addWidget(tracking_toggle)
-            snapshot = QPushButton('Save full-resolution calibration image to Desktop')
-            snapshot.clicked.connect(lambda: self.save_calibration_image(camera))
-            layout.addWidget(snapshot)
-            layout.addWidget(camera.end_image)
-            camera.end_status.setWordWrap(True)
-            layout.addWidget(camera.end_status)
-            for label, attribute, maximum, decimals in [
-                ('ROI left (%)', 'end_left', 100, 1),
-                ('ROI right (%)', 'end_right', 100, 1),
-                ('White-pixel brightness threshold', 'end_threshold', 255, 0),
-                ('Maximum end speed (pixels/s)', 'end_max_speed', 10000, 1),
-                ('Vertical mm/pixel (0 = uncalibrated)', 'end_scale', 100, 6)]:
-                row = QHBoxLayout()
-                control = QDoubleSpinBox()
-                control.setRange(0, maximum)
-                control.setDecimals(decimals)
-                control.setSingleStep(0.0001 if attribute == 'end_scale' else 1)
-                control.setValue(getattr(camera, attribute))
+            layout.addWidget(label('Cut-end tracking (always on)', 'Section'))
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(12)
+            grid.setVerticalSpacing(6)
+            grid.setColumnStretch(0, 1)
+            for row_index, (text, attribute, maximum, decimals) in enumerate([
+                    ('ROI left (%)', 'end_left', 100, 1),
+                    ('ROI right (%)', 'end_right', 100, 1),
+                    ('White-pixel brightness threshold', 'end_threshold', 255, 0),
+                    ('Maximum end speed (pixels/s)', 'end_max_speed', 10000, 1),
+                    ('Vertical mm/pixel (0 = uncalibrated)', 'end_scale', 100, 6)]):
+                control = spinbox(0, maximum, getattr(camera, attribute), decimals,
+                                  0.0001 if attribute == 'end_scale' else 1)
+                control.setMinimumWidth(130)
                 control.valueChanged.connect(lambda value, a=attribute: setattr(camera, a, value))
-                row.addWidget(QLabel(label)); row.addWidget(control)
-                layout.addLayout(row)
+                grid.addWidget(label(text, 'Field'), row_index, 0)
+                grid.addWidget(control, row_index, 1)
                 if attribute == 'end_scale':
                     camera.on_end_scale_changed = control.setValue
+            layout.addLayout(grid)
             row = QHBoxLayout()
+            row.setSpacing(8)
             same = QPushButton('Vertical = horizontal mm/px')
             same.setToolTip('Square-pixel assumption: copy this camera\'s horizontal calibration.')
             same.clicked.connect(lambda checked=False: camera.use_horizontal_scale())
-            vertical = QPushButton('Calibrate vertical (wire laid horizontally)')
+            vertical = QPushButton('Calibrate vertical (wire horizontal)')
             vertical.setToolTip('Uses the reference wire diameter above. Check the status line for vertical/horizontal.')
             vertical.clicked.connect(lambda checked=False, r=reference: camera.calibrate_vertical(r.value()))
-            row.addWidget(same); row.addWidget(vertical)
+            row.addWidget(same, 1)
+            row.addWidget(vertical, 1)
             layout.addLayout(row)
-            layout.addWidget(QLabel('Tracks the top row with 3 adjacent white pixels. Use a dark background.'))
-            camera.plot = self.Plot('Extruder exit width', 'Width (mm)')
-            camera.plot.setpoint_line.set_visible(False)
-            camera.plot.setpoint_line.set_label('_nolegend_')
-            camera.plot.axes.legend()
-            camera.plot.setMinimumHeight(220)
-            layout.addWidget(camera.plot)
-        else:
-            layout.addWidget(QLabel('Bottom camera: diameter feedback source. History is shown on the left.'))
+            snapshot = QPushButton('Save full-resolution calibration image to Desktop')
+            snapshot.clicked.connect(lambda: self.save_calibration_image(camera))
+            layout.addWidget(snapshot)
+            layout.addWidget(label('Tracks the top row with 3 adjacent white pixels inside the green strip. '
+                                   'Use a dark background. The end position in mm feeds the stick speed v1.',
+                                   'Muted', wrap=True))
+        layout.addStretch(1)
         return panel
+
+    # Live model -------------------------------------------------------------------------------------------
+
+    def live_state(self, now):
+        """Model inputs and predictions at `now` (Database.elapsed() time); safe to call from any thread."""
+        extruder_running = self.device_started or self.heater_open_loop_enabled
+        extruder_rpm = self.extrusion_motor_speed.value() if extruder_running else 0.0
+        return estimate(self.live, now, extruder_rpm, self.model_settings)
+
+    def set_auto_diameter_control(self, enabled):
+        if enabled:
+            now = Database.elapsed()
+            measured = self.live.median('spool_rpm', now - 1.0, now)
+            start = measured if self.dc_motor_close_loop_enabled and measured is not None else self.motor_setpoint.value()
+            # Reset before enabling so the spooler never reads a stale trim or setpoint.
+            self.diameter_control.reset(start, now)
+            self.diameter_control_enabled = True
+        else:
+            self.diameter_control_enabled = False
+            if self.diameter_control.setpoint is not None:
+                self.motor_setpoint.setValue(self.diameter_control.setpoint)
+        self.motor_setpoint.setEnabled(not enabled)
+        self.update_readout()
+
+    def update_readout(self, now=None):
+        now = Database.elapsed() if now is None else now
+        state = self.live_state(now)
+        r = self.readout
+        r['d2'].setText(number(state.d2, 3, 'mm'))
+        r['d2_predicted'].setText(number(state.d2_predicted, 3, 'mm'))
+        error = state.d2_error
+        r['d2_error'].setText(DASH if error is None else f'{error * 100:+.1f} %')
+        tone = '' if error is None else '#15803d' if abs(error) <= 0.05 else '#b45309'
+        r['d2_error'].setStyleSheet(f'color: {tone};' if tone else '')
+        r['v1'].setText(number(state.v1, 3, 'mm/s'))
+        r['v1_detail'].setText(state.v1_source or 'no cut-end track or extruder RPM')
+        r['d1'].setText(number(state.d1, 2, 'mm'))
+        r['d1_detail'].setText(state.d1_source)
+        r['v2'].setText(f'model {number(state.v2_model, 2)}  \u00b7  spool {number(state.v2_spool, 2)} mm/s')
+        speed_error = state.speed_error
+        r['v2_detail'].setText('' if speed_error is None else f'model vs spool {speed_error * 100:+.1f} %')
+        automatic = self.diameter_control_enabled
+        setpoint = self.diameter_control.setpoint if automatic else self.motor_setpoint.value()
+        r['spool_rpm'].setText(f'{number(state.spool_rpm, 1, "RPM")} measured')
+        detail = f'setpoint {number(setpoint, 1)}'
+        if state.v1 and state.d1:
+            feedforward = self.diameter_control.feedforward(self.target_diameter.value(), state.v1, state.d1)
+            detail += f'  \u00b7  model {feedforward:.1f} RPM'
+        r['spool_rpm_detail'].setText(detail)
+        if automatic:
+            status = self.diameter_control.status
+            if not self.dc_motor_close_loop_enabled:
+                status += ' (start the spool to apply)'
+        else:
+            status = 'Auto diameter control off: the spool follows the setpoint.'
+        r['status'].setText(status)
+        self.set_pill(self.mode_pill, 'Auto diameter' if automatic else 'Manual spool', 'good' if automatic else '')
+        self.set_pill(self.recording_pill, 'Recording' if self.camera_feedback_enabled else 'Not recording',
+                      'warn' if self.camera_feedback_enabled else '')
+        self.set_pill(self.hardware_pill, 'Hardware ready' if self.hardware_ready else 'Hardware offline',
+                      'good' if self.hardware_ready else 'warn')
+        return state
+
+    @staticmethod
+    def set_pill(pill, text, tone):
+        pill.setText(text)
+        if pill.property('tone') != tone:
+            pill.setProperty('tone', tone)
+            repolish(pill)
+
+    def save_model_settings(self):
+        try:
+            for attribute, key, *_ in SETTINGS:
+                Database.update_calibration_data(key, str(getattr(self.model_settings, attribute)))
+        except OSError as error:
+            self.model_settings_status.setText(f'Could not save: {error}')
+            return
+        self.model_settings_status.setText('Saved to calibration.local.yaml')
+
+    def load_model_settings(self):
+        saved = ModelSettings.load(Database.get_calibration_data)
+        for attribute, *_ in SETTINGS:
+            # Update in place: the diameter controller holds a reference to this object.
+            setattr(self.model_settings, attribute, getattr(saved, attribute))
+            self.model_setting_inputs[attribute].setValue(getattr(saved, attribute))
+        self.model_settings_status.setText('Loaded saved settings')
+
+    # Cameras ----------------------------------------------------------------------------------------------
 
     def save_calibration_image(self, camera):
         import cv2
@@ -188,324 +844,93 @@ class UserInterface():
         self.show_message('Calibration image saved', str(path))
 
     def update_cameras(self):
-        self.hardware_label.setText(self.hardware_status + "\n" + self.spooler_status)
+        self.hardware_label.setText(self.hardware_status + "  |  " + self.spooler_status)
         for camera in self.cameras:
             camera.camera_loop()
-        self.camera_summary.setText('\n'.join(
+        self.camera_summary.setText('  |  '.join(
             f"{camera.config['label']}: {camera.status_label.text()}" for camera in self.cameras))
 
     def stop_cameras(self):
         self.camera_timer.stop()
+        self.readout_timer.stop()
         for camera in self.cameras:
             camera.stop()
 
-    def add_plots(self):
-        font_style = "font-size: 16px; font-weight: bold;"
-        binary_checkbox = QCheckBox("Binary")
-        binary_checkbox.setStyleSheet(font_style)
-        motor_plot = self.Plot("DC Spooling Motor", "Speed (RPM)")
-        temperature_plot = self.Plot("Temperature", "Temperature (C)")
-        diameter_plot = self.Plot("Bottom camera diameter", "Diameter (mm)")
-
-        diameter_plot.setMinimumWidth(400)
-        self.layout.addWidget(diameter_plot, 2, 0, 8, 4)
-        self.layout.addWidget(motor_plot, 11, 0, 8, 4)
-        self.layout.addWidget(temperature_plot, 19, 0, 8, 4)
-
-        return motor_plot, temperature_plot, diameter_plot
-
-    def add_diameter_controls(self) -> QDoubleSpinBox:
-        font_style = "font-size: %ipx; font-weight: bold;"
-        target_diameter_label = QLabel("Target Diameter (mm)")
-        target_diameter_label.setStyleSheet(font_style % 16)
-        target_diameter = QDoubleSpinBox()
-        target_diameter.setMinimum(0.3)
-        target_diameter.setMaximum(0.6)
-        target_diameter.setValue(0.35)
-        target_diameter.setSingleStep(0.01)
-        target_diameter.setDecimals(2)
-
-        self.layout.addWidget(target_diameter_label, 16, 9)
-        self.layout.addWidget(target_diameter, 17, 9)
-        return target_diameter
-
-    def add_motor_controls(self) -> QDoubleSpinBox:
-        font_style = "font-size: %ipx; font-weight: bold;"
-        extrusion_motor_speed_label = QLabel("Extrusion Motor Speed (RPM)")
-        extrusion_motor_speed_label.setStyleSheet(font_style % 16)
-        extrusion_motor_speed = QDoubleSpinBox()
-        extrusion_motor_speed.setMinimum(0.0)
-        extrusion_motor_speed.setMaximum(20.0)
-        extrusion_motor_speed.setValue(0.0)
-        extrusion_motor_speed.setSingleStep(0.1)
-        extrusion_motor_speed.setDecimals(2)
-
-        self.layout.addWidget(extrusion_motor_speed_label, 11, 6)
-        self.layout.addWidget(extrusion_motor_speed, 12, 6)
-        return extrusion_motor_speed
-
-    def add_temperature_controls(self):
-        font_style = "font-size: %ipx; font-weight: bold;"
-        target_temperature_label = QLabel("Temperature Setpoint(C)")
-        target_temperature_label.setStyleSheet(font_style % 16)
-        target_temperature = QSlider(Qt.Horizontal)
-        target_temperature.setMinimum(65)
-        target_temperature.setMaximum(150)
-        target_temperature.setValue(95)
-        target_temperature.valueChanged.connect(self.update_temperature_slider_label)
-
-        temperature_kp_label = QLabel("Temperature Kp")
-        temperature_kp_label.setStyleSheet(font_style % 14)
-        temperature_kp = QDoubleSpinBox()
-        temperature_kp.setDecimals(5)
-        temperature_kp.setSingleStep(0.001)
-        temperature_kp.setMinimum(0.0)
-        temperature_kp.setMaximum(2.0)
-        temperature_kp.setValue(1.0)
-
-        temperature_ki_label = QLabel("Temperature Ki")
-        temperature_ki_label.setStyleSheet(font_style % 14)
-        temperature_ki = QDoubleSpinBox()
-        temperature_ki.setDecimals(5)
-        temperature_ki.setSingleStep(0.001)
-        temperature_ki.setMinimum(0.0)
-        temperature_ki.setMaximum(2.0)
-        temperature_ki.setValue(0.001)
-
-        temperature_kd_label = QLabel("Temperature Kd")
-        temperature_kd_label.setStyleSheet(font_style % 14)
-        temperature_kd = QDoubleSpinBox()
-        temperature_kd.setDecimals(5)
-        temperature_kd.setSingleStep(0.001)
-        temperature_kd.setMinimum(0.0)
-        temperature_kd.setMaximum(2.0)
-        temperature_kd.setValue(0.05)
-
-        self.layout.addWidget(target_temperature_label, 14, 6)
-        self.layout.addWidget(target_temperature, 15, 6)
-        self.layout.addWidget(temperature_kp_label, 16, 6)
-        self.layout.addWidget(temperature_kp, 17, 6)
-        self.layout.addWidget(temperature_ki_label, 18, 6)
-        self.layout.addWidget(temperature_ki, 19, 6)
-        self.layout.addWidget(temperature_kd_label, 20, 6)
-        self.layout.addWidget(temperature_kd, 21, 6)
-
-        return target_temperature_label, target_temperature, temperature_kp, temperature_ki, temperature_kd
-
-    def add_fan_controls(self):
-        font_style = "font-size: %ipx; font-weight: bold;"
-        fan_duty_cycle_label = QLabel("Fan Duty Cycle (%)")
-        fan_duty_cycle_label.setStyleSheet(font_style % 14)
-        fan_duty_cycle = QSlider(Qt.Horizontal)
-        fan_duty_cycle.setMinimum(0)
-        fan_duty_cycle.setMaximum(100)
-        fan_duty_cycle.setValue(30)
-        fan_duty_cycle.valueChanged.connect(self.update_fan_slider_label)
-
-        self.layout.addWidget(fan_duty_cycle_label, 22, 6)
-        self.layout.addWidget(fan_duty_cycle, 23, 6)
-
-        return fan_duty_cycle_label, fan_duty_cycle
-
-    def add_heater_open_loop_pwm_control(self):
-        font_style = "font-size: %ipx; font-weight: bold;"
-        heater_open_loop_pwm_label = QLabel("Heater Open Loop PWM (%)")
-        heater_open_loop_pwm_label.setStyleSheet(font_style % 14)
-        heater_open_loop_pwm = QDoubleSpinBox()
-        heater_open_loop_pwm.setMinimum(0)
-        heater_open_loop_pwm.setMaximum(100)
-        heater_open_loop_pwm.setValue(0)
-        heater_open_loop_pwm.setSingleStep(1)
-        heater_open_loop_pwm.setDecimals(0)
-        self.layout.addWidget(heater_open_loop_pwm_label, 3, 9)
-        self.layout.addWidget(heater_open_loop_pwm, 4, 9)
-        return heater_open_loop_pwm_label, heater_open_loop_pwm
-
-    def add_dc_motor_controls(self):
-        font_style = "font-size: %ipx; font-weight: bold;"
-        dc_motor_pwm_label = QLabel("DC Motor PWM (%)")
-        dc_motor_pwm_label.setStyleSheet(font_style % 14)
-        dc_motor_pwm = QDoubleSpinBox()
-        dc_motor_pwm.setMinimum(0)
-        dc_motor_pwm.setMaximum(100)
-        dc_motor_pwm.setValue(0)
-        dc_motor_pwm.setSingleStep(1)
-        dc_motor_pwm.setDecimals(0)
-        self.layout.addWidget(dc_motor_pwm_label, 7, 9)
-        self.layout.addWidget(dc_motor_pwm, 8, 9)
-        return dc_motor_pwm_label, dc_motor_pwm
-
-    def add_motor_pid_controls(self):
-        font_style = "font-size: %ipx; font-weight: bold;"
-        motor_setpoint_label = QLabel("Motor Setpoint (RPM)")
-        motor_setpoint_label.setStyleSheet(font_style % 14)
-        motor_setpoint = QDoubleSpinBox()
-        motor_setpoint.setMinimum(0)
-        motor_setpoint.setMaximum(60)
-        motor_setpoint.setValue(30)
-        motor_setpoint.setSingleStep(1)
-        motor_setpoint.setDecimals(1)
-
-        motor_kp_label = QLabel("Motor Kp")
-        motor_kp_label.setStyleSheet(font_style % 14)
-        motor_kp = QDoubleSpinBox()
-        motor_kp.setDecimals(3)
-        motor_kp.setSingleStep(0.01)
-        motor_kp.setMinimum(0)
-        motor_kp.setMaximum(10)
-        motor_kp.setValue(0.50)
-
-        motor_ki_label = QLabel("Motor Ki")
-        motor_ki_label.setStyleSheet(font_style % 14)
-        motor_ki = QDoubleSpinBox()
-        motor_ki.setDecimals(3)
-        motor_ki.setSingleStep(0.01)
-        motor_ki.setMinimum(0)
-        motor_ki.setMaximum(10)
-        motor_ki.setValue(0.5)
-
-        motor_kd_label = QLabel("Motor Kd")
-        motor_kd_label.setStyleSheet(font_style % 14)
-        motor_kd = QDoubleSpinBox()
-        motor_kd.setDecimals(3)
-        motor_kd.setSingleStep(0.01)
-        motor_kd.setMinimum(0)
-        motor_kd.setMaximum(10)
-        motor_kd.setValue(0.05)
-
-        self.layout.addWidget(motor_setpoint_label, 3, 6)
-        self.layout.addWidget(motor_setpoint, 4, 6)
-        self.layout.addWidget(motor_kp_label, 5, 6)
-        self.layout.addWidget(motor_kp, 6, 6)
-        self.layout.addWidget(motor_ki_label, 7, 6)
-        self.layout.addWidget(motor_ki, 8, 6)
-        self.layout.addWidget(motor_kd_label, 9, 6)
-        self.layout.addWidget(motor_kd, 10, 6)
-
-        return motor_setpoint, motor_kp, motor_ki, motor_kd
-
-    def add_buttons(self):
-        font_style = "background-color: green; font-size: 14px; font-weight: bold;"
-        motor_close_loop = QPushButton("Start Motor Close Loop")
-        motor_close_loop.setStyleSheet(font_style)
-        motor_close_loop.clicked.connect(self.set_motor_close_loop)
-
-        start_device = QPushButton("Start Temperature Close Loop")
-        start_device.setStyleSheet(font_style)
-        start_device.clicked.connect(self.set_start_device)
-
-
-        download_csv = QPushButton("Download CSV File")
-        download_csv.setStyleSheet(font_style)
-        download_csv.clicked.connect(self.set_download_csv)
-
-        heater_open_loop = QPushButton("Start Heater Open Loop")
-        heater_open_loop.setStyleSheet(font_style)
-        heater_open_loop.clicked.connect(self.set_heater_open_loop)
-
-        dc_motor_open_loop = QPushButton("Start DC Motor Open Loop")
-        dc_motor_open_loop.setStyleSheet(font_style)
-        dc_motor_open_loop.clicked.connect(self.set_dc_motor_open_loop)
-
-        camera_feedback = QPushButton("Start / stop camera recording")
-        camera_feedback.setStyleSheet(font_style)
-        camera_feedback.clicked.connect(self.set_camera_feedback)
-
-        self.layout.addWidget(camera_feedback, 9, 9)
-        self.layout.addWidget(motor_close_loop, 2, 6)
-        self.layout.addWidget(start_device, 13, 6)
-        self.layout.addWidget(download_csv, 24, 6)
-        self.layout.addWidget(heater_open_loop, 2, 9)
-        self.layout.addWidget(dc_motor_open_loop, 6, 9)
+    # Controls ---------------------------------------------------------------------------------------------
 
     def update_temperature_slider_label(self, value) -> None:
-        self.target_temperature_label.setText(f"Temperature: {value} C")
+        self.target_temperature_label.setText(f"{value} \u00b0C")
 
     def update_fan_slider_label(self, value) -> None:
-        self.fan_duty_cycle_label.setText(f"Fan Duty Cycle: {value} %")
+        self.fan_duty_cycle_label.setText(f"{value} %")
+
+    @staticmethod
+    def set_running(widget, running, start_text, stop_text, idle_variant='primary'):
+        widget.setText(stop_text if running else start_text)
+        widget.setProperty('variant', 'destructive' if running else idle_variant)
+        repolish(widget)
 
     def set_heater_open_loop(self) -> None:
         if not self.hardware_ready:
             self.show_message("Hardware unavailable", self.hardware_status)
             return
         if self.device_started:
-            QMessageBox.warning(self.app.activeWindow(), "Control Error", 
+            QMessageBox.warning(self.app.activeWindow(), "Control Error",
                 "Cannot start open loop control while close loop is running.\n"
                 "Please restart the program.")
             return
         self.heater_open_loop_enabled = not self.heater_open_loop_enabled
-        if self.heater_open_loop_enabled:
-            QMessageBox.information(self.app.activeWindow(), 
-                "Heater Control", "Heater open loop control started.")
-        else:
-            QMessageBox.information(self.app.activeWindow(), 
-                "Heater Control", "Heater open loop control stopped.")
+        self.set_running(self.heater_open_loop_button, self.heater_open_loop_enabled,
+                         'Start heater open loop', 'Stop heater open loop', None)
 
     def set_dc_motor_open_loop(self) -> None:
         if not self.hardware_ready:
             self.show_message("Hardware unavailable", self.hardware_status)
             return
         if self.dc_motor_close_loop_enabled:
-            QMessageBox.warning(self.app.activeWindow(), 
+            QMessageBox.warning(self.app.activeWindow(),
                               "Control Error",
                               "Cannot enable open loop control while close loop is active.\n"
                               "Please restart the program.")
             return
         self.dc_motor_open_loop_enabled = not self.dc_motor_open_loop_enabled
-        if self.dc_motor_open_loop_enabled:
-            QMessageBox.information(self.app.activeWindow(), 
-                                  "DC Motor Control",
-                                  "DC Motor open loop control started.")
-        else:
-            QMessageBox.information(self.app.activeWindow(), 
-                                  "DC Motor Control",
-                                  "DC Motor open loop control stopped.")
+        self.set_running(self.dc_motor_open_loop_button, self.dc_motor_open_loop_enabled,
+                         'Start spool open loop', 'Stop spool open loop', None)
 
     def set_motor_close_loop(self) -> None:
         if not self.hardware_ready:
             self.show_message("Hardware unavailable", self.hardware_status)
             return
         if self.dc_motor_open_loop_enabled:
-            QMessageBox.warning(self.app.activeWindow(), 
+            QMessageBox.warning(self.app.activeWindow(),
                               "Control Error",
                               "Cannot start Close Loop while Open Loop is running.\n"
                               "Please stop Open Loop control first.")
             return
         self.dc_motor_close_loop_enabled = not self.dc_motor_close_loop_enabled
-        if self.dc_motor_close_loop_enabled:
-            QMessageBox.information(self.app.activeWindow(), 
-                                  "Motor Control",
-                                  "Motor close loop control started.")
-        else:
-            QMessageBox.information(self.app.activeWindow(), 
-                                  "Motor Control",
-                                  "Motor close loop control stopped.")
+        self.set_running(self.spool_button, self.dc_motor_close_loop_enabled, 'Start spool', 'Stop spool')
 
     def set_camera_feedback(self) -> None:
         self.camera_feedback_enabled = not self.camera_feedback_enabled
         for camera in self.cameras:
             camera.previous_time = None
             camera.end_tracker.reset()
-        if self.camera_feedback_enabled:
-            QMessageBox.information(self.app.activeWindow(), 
-                "Camera Feedback", "Camera feedback started.")
-        else:
-            QMessageBox.information(self.app.activeWindow(), 
-                "Camera Feedback", "Camera feedback stopped.")
+        self.set_running(self.recording_button, self.camera_feedback_enabled, 'Start recording', 'Stop recording')
+        self.update_readout()
 
     def set_start_device(self) -> None:
         if not self.hardware_ready:
             self.show_message("Hardware unavailable", self.hardware_status)
             return
         if self.heater_open_loop_enabled:
-            QMessageBox.warning(self.app.activeWindow(), 
+            QMessageBox.warning(self.app.activeWindow(),
                 "Control Error",
                 "Cannot start Close Loop while open loop control is running.\n"
                 "Please restart the program.")
             return
-        QMessageBox.information(self.app.activeWindow(), "Device Start",
-            "Device is starting.")
         self.device_started = True
+        self.heater_button.setText('Heater + extruder running')
+        self.heater_button.setEnabled(False)
 
     def set_download_csv(self) -> None:
         try:
@@ -529,7 +954,7 @@ class UserInterface():
         positions = sum(row.get('end_y_px') is not None for row in Database.camera_samples)
         detail = f'Camera rows: {len(Database.camera_samples)} | Valid end positions: {positions}'
         if positions == 0:
-            detail += '\nNO END POSITIONS SAVED. Enable cut-end tracking AND camera recording; verify the red line follows the end.'
+            detail += '\nNO END POSITIONS SAVED. Start camera recording and verify the red line follows the end.'
         self.show_message('Export complete', f'Saved to Desktop:\n{output}\n{output.with_name(output.stem + "_cameras.csv")}\n\n{detail}')
 
     def show_message(self, title: str, message: str) -> None:
@@ -538,17 +963,24 @@ class UserInterface():
     class Plot(FigureCanvas):
         requested_update = pyqtSignal(float, float, float)
         def __init__(self, title: str, y_label: str) -> None:
-            self.figure = Figure(figsize=(4, 2.4))
-            self.figure.subplots_adjust(left=0.18, bottom=0.23, right=0.96, top=0.86)
+            self.figure = Figure(figsize=(4, 2.4), facecolor='#ffffff')
+            self.figure.subplots_adjust(left=0.15, bottom=0.2, right=0.97, top=0.87)
             self.axes = self.figure.add_subplot(111)
             super(UserInterface.Plot, self).__init__(self.figure)
-            self.axes.set_title(title)
-            self.axes.set_xlabel("Time (s)")
-            self.axes.set_ylabel(y_label)
-            self.progress_line, = self.axes.plot([], [], lw=2, label=title)
-            self.setpoint_line, = self.axes.plot([], [], lw=2, color='r',
-                                                 label=f'Target {title}')
-            self.axes.legend()
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+            self.axes.set_title(title, loc='left', fontsize=9, color=FOREGROUND, fontweight='bold')
+            self.axes.set_xlabel("Time (s)", fontsize=8, color=MUTED)
+            self.axes.set_ylabel(y_label, fontsize=8, color=MUTED)
+            self.axes.tick_params(labelsize=7, colors=MUTED, length=0, pad=4)
+            for side in ('top', 'right'):
+                self.axes.spines[side].set_visible(False)
+            for side in ('left', 'bottom'):
+                self.axes.spines[side].set_color(BORDER)
+            self.axes.grid(True, color=SUBTLE, linewidth=0.8)
+            self.axes.set_axisbelow(True)
+            self.progress_line, = self.axes.plot([], [], lw=1.6, color=PRIMARY, label='Measured')
+            self.setpoint_line, = self.axes.plot([], [], lw=1.2, color='#ef4444', linestyle='--', label='Target')
+            self.show_legend()
             self.x_data = []
             self.y_data = []
             self.setpoint_data = []
@@ -557,6 +989,11 @@ class UserInterface():
             self.render_timer = QTimer(self)
             self.render_timer.timeout.connect(self.render_latest)
             self.render_timer.start(500)
+
+        def show_legend(self):
+            # Legend sits beside the left-aligned title, outside the data area.
+            self.axes.legend(fontsize=7, frameon=False, loc='lower right', bbox_to_anchor=(1.0, 1.0),
+                             ncol=2, borderaxespad=0.2, handlelength=1.6)
 
         def render_latest(self):
             # Keep only the latest display update; full measurements remain in Database.
@@ -587,6 +1024,7 @@ class UserInterface():
         self.camera_timer = QTimer()
         self.camera_timer.timeout.connect(self.update_cameras)
         self.camera_timer.start(200)
+        self.readout_timer.start()
         self.app.aboutToQuit.connect(self.stop_cameras)
         self.window.show()
         self.app.exec_()
