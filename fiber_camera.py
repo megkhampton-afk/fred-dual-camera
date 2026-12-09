@@ -110,9 +110,13 @@ class FiberCamera(QWidget):
             gray = cv2.GaussianBlur(gray, (5, 5), 0)
         return gray
 
+    def apply_binary(self, gray):
+        """The enabled binary threshold; this is the image shown as Processed."""
+        return cv2.threshold(gray, 100, 255, cv2.THRESH_BINARY)[1] if self.binary_enabled else gray.copy()
+
     def get_edges(self, frame):
         gray = self.filter_gray(frame)
-        binary = cv2.threshold(gray, 100, 255, cv2.THRESH_BINARY)[1] if self.binary_enabled else gray.copy()
+        binary = self.apply_binary(gray)
         # Restore the original fixed detection settings for the bottom camera.
         lower, upper = (100, 250) if self.camera_id == 'downstream' else (self.canny_lower, self.canny_upper)
         use_binary = True if self.camera_id == 'downstream' else self.use_binary_for_edges
@@ -186,8 +190,9 @@ class FiberCamera(QWidget):
             return
         tracking = None
         if self.camera_id == 'extruder_exit' and self.track_end:
-            # Search the full, uncropped frame after the same filters as the diameter image.
-            filtered = None if frame is None else self.filter_gray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            # Search the full, uncropped frame after the same post-processing as the Processed image.
+            filtered = None if frame is None else self.apply_binary(
+                self.filter_gray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
             tracking = self.end_tracker.measure(filtered, timestamp, self.end_left, self.end_right,
                                                 self.end_threshold, self.end_dark, self.end_scale, self.end_max_speed)
             if time.monotonic() >= self.end_notice_until:
