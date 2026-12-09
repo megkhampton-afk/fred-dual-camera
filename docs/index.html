@@ -35,6 +35,8 @@ main{padding:0 0 40px}
 .ctl input[type=number]{width:92px;padding:3px 5px;border:1px solid var(--line);border-radius:6px;font:inherit}
 .ctl.dim{border-left:3px dashed var(--line);padding-left:6px}
 .ctl.dim label{color:var(--muted)}
+.ctl.fixed output{font-variant-numeric:tabular-nums;text-align:right;font-weight:600}
+.ctl.fixed .fixedtag{grid-column:1/-1;font-size:11.5px;color:var(--muted)}
 .unit{color:var(--muted);font-size:12px}
 fieldset{border:1px solid var(--line);border-radius:8px;margin:10px 0;padding:6px 10px}
 legend{font-weight:600;font-size:13px;padding:0 4px}
@@ -149,8 +151,6 @@ details.tn summary{cursor:pointer;color:var(--muted);font-size:12px}
   <fieldset id="feedBox"><legend>Extruder feed model: motor RPM &rarr; v<sub>1</sub></legend>
     <p class="note">v<sub>1</sub> = RPM &times; L / 60, with feed per motor revolution L = &pi;&middot;D<sub>drive</sub>&middot;g&middot;(1 &minus; slip) / (N &middot; microstep).</p>
     <div id="c-feed"></div>
-    <div class="row"><label>Driver microstepping <select id="microstep"><option value="1">full step (code default)</option><option value="2">1/2</option><option value="4">1/4</option><option value="8">1/8</option><option value="16">1/16</option><option value="32">1/32</option></select></label></div>
-    <div class="row" style="margin-top:6px"><button id="calFeed">Calibrate N to measured v<sub>1</sub></button><button id="oldFeed">Original spooler.py formula</button></div>
     <p class="note" id="feedNote"></p>
     <table id="feedTable" style="font-size:12.5px"><thead><tr><th>Feed per rev implied by</th><th>v<sub>1</sub> mm/s</th><th>L mm/rev</th><th>vs spooler.py</th></tr></thead><tbody></tbody></table>
   </fieldset>
@@ -518,7 +518,8 @@ const CONTROLS = {
     ['Ddrive', 'Drive wheel diameter D_drive (spooler.py: 11)', 'mm', 5, 20, 0.1],
     ['gearRatio', 'Gear ratio g (spooler.py: 25/28)', '', 0.1, 2, 0.0001],
     ['reduction', 'Extra reduction N (gearbox), calibrated', ':1', 1, 40, 0.01],
-    ['slip', 'Slip between drive and stick', '%', 0, 50, 0.5]],
+    ['slip', 'Slip between drive and stick', '%', 0, 50, 0.5],
+    ['microstep', 'Driver microstepping (1 = full step)', '', 1, 32, 1]],
   'c-s2': [
     ['d2', 'Fiber diameter d2', 'mm', 0.1, 1.2, 0.001],
     ['T2', 'Fiber surface temperature T2 (IR gun)', '°C', 10, 80, 0.5]],
@@ -548,11 +549,14 @@ const LS_TRIALS = 'fred3-trials', LS_PREDS = 'fred3-predictions', LS_PARAMS = 'f
 const load = (key, d) => { try { return JSON.parse(localStorage.getItem(key)) ?? d; } catch { return d; } };
 const save = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch {} };
 
+// FrED hardware geometry and glue properties: shown, never set from this page.
+const FIXED = new Set(['Ddrive', 'gearRatio', 'reduction', 'microstep', 'slip', 'Dspool', 'dz', 'rho', 'beta', 'Tref', 'cp']);
 let P = { ...DEC4, ...load(LS_PARAMS, {}) };
+FIXED.forEach(k => { P[k] = DEC4[k]; });
 let userTrials = load(LS_TRIALS, []);
 let preds = load(LS_PREDS, []);
 preds.forEach((p, i) => { if (!p.id) p.id = `p${p.saved}_${i}`; });
-const inputs = {};
+const inputs = {}, fixedOut = {};
 const M = MODEL;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -583,6 +587,14 @@ function buildControls() {
     const el = document.getElementById(box);
     for (const [key, label, unit, min, max, step] of list) {
       const wrap = document.createElement('div'); wrap.className = 'ctl'; wrap.id = 'w-' + key;
+      if (FIXED.has(key)) {
+        wrap.classList.add('fixed');
+        wrap.innerHTML = `<span id="l-${key}">${label} <span class="unit">${unit}</span><span class="unused" hidden> (not used now)</span></span>
+          <output id="n-${key}" aria-labelledby="l-${key}"></output><span class="fixedtag">Fixed on FrED (not tunable in the GUI)</span>`;
+        el.appendChild(wrap);
+        fixedOut[key] = wrap.querySelector('output');
+        continue;
+      }
       wrap.innerHTML = `<label for="n-${key}" id="l-${key}">${label} <span class="unit">${unit}</span><span class="unused" hidden> (not used now)</span></label>
         <input type="number" id="n-${key}" step="${step}">
         <input type="range" id="r-${key}" min="${min}" max="${max}" step="${step}" aria-labelledby="l-${key}">`;
@@ -598,6 +610,7 @@ function buildControls() {
   document.getElementById('equalDensity').addEventListener('change', e => { P.equalDensity = e.target.checked; sync(); update(); });
 }
 function sync() {
+  for (const [key, o] of Object.entries(fixedOut)) o.textContent = +(+P[key]).toPrecision(6);
   for (const [key, { n, r }] of Object.entries(inputs)) {
     if (document.activeElement !== n) n.value = +(+P[key]).toPrecision(6);
     r.value = P[key];
@@ -607,7 +620,6 @@ function sync() {
   const rpm = P.v1Source === 'rpm';
   const dim = (k, on) => { const w = document.getElementById('w-' + k); w.classList.toggle('dim', on); w.querySelector('.unused').hidden = !on; };
   dim('v1', rpm);
-  document.getElementById('microstep').value = String(P.microstep);
   ['beta', 'Tref'].forEach(k => dim(k, P.equalDensity));
   const pd = document.getElementById('pl-d'), pe = document.getElementById('pl-eta');
   if (document.activeElement !== pd) pd.value = +(+P.dTarget).toPrecision(4);
@@ -694,7 +706,7 @@ function update() {
   const vr = M.v1Rpm(P);
   document.getElementById('v1Note').innerHTML = P.v1Source === 'rpm'
     ? `Model 1 is using the feed model: ${sig(vr, 3)} mm/s (measured top edge: ${sig(P.v1, 3)} mm/s).`
-    : (P.v1 > 0 && Math.abs(vr / P.v1 - 1) > 0.05 ? `<span class="warn">The feed model gives ${sig(vr, 3)} mm/s, ${sig(vr / P.v1, 3)}× the measured top edge. Click "Calibrate N" below.</span>` : '');
+    : (P.v1 > 0 && Math.abs(vr / P.v1 - 1) > 0.05 ? `<span class="warn">The feed model gives ${sig(vr, 3)} mm/s, ${sig(vr / P.v1, 3)}× the measured top edge. Use the measured top-edge speed for v<sub>1</sub>.</span>` : '');
   renderFeed(vm);
   const keys = ['v1Source', 'v1', 'd1', 'd2', 'rho', 'equalDensity', ...(P.equalDensity ? [] : ['T1', 'T2', 'beta', 'Tref']),
     ...(P.v1Source === 'rpm' ? ['extRpm', 'Ddrive', 'gearRatio', 'reduction', 'microstep', 'slip'] : [])];
@@ -1132,13 +1144,6 @@ function analyzeTrial() {
 }
 
 buildControls();
-document.getElementById('microstep').addEventListener('change', e => { P.microstep = +e.target.value; sync(); update(); });
-document.getElementById('calFeed').onclick = () => {
-  if (!(P.extRpm > 0 && P.v1 > 0)) return;
-  const L = 60 * P.v1 / P.extRpm;
-  P.reduction = Math.PI * P.Ddrive * P.gearRatio * (1 - P.slip / 100) / (P.microstep * L); sync(); update();
-};
-document.getElementById('oldFeed').onclick = () => { Object.assign(P, { Ddrive: 11, gearRatio: 25 / 28, reduction: 1, microstep: 1, slip: 0 }); sync(); update(); };
 sync();
 readFile(document.getElementById('fCam'), (t, name) => { camText = t; document.getElementById('w0').value = ''; document.getElementById('tName').value = name.replace(/_cameras.*$/i, '').replace(/\.csv$/i, ''); });
 readFile(document.getElementById('fHw'), t => { hwText = t; });
