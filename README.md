@@ -14,8 +14,12 @@ does not assign a new license to the original code.
 
 [`docs/index.html`](docs/index.html) is a single-file web page that predicts fiber speed from
 glue-stick speed (conservation of mass, gravity only, energy balance), loads the camera and
-hardware CSVs from a run, and recommends a spool speed for a target fiber diameter. It runs in
-any browser with no install. Trials and predictions stay in the browser's local storage and can
+hardware CSVs from a run, and recommends a spool speed for a target fiber diameter. Each model
+has its own tab (Model 1 mass, Model 2 gravity, Model 3 energy, Model 1 × k corrected, and the
+spool planner) with its equations, inputs, predictions, chart and error against saved trials. An
+Overview tab compares all models with the measured data, and the Data and trials tab holds CSV
+loading, JSON import and export, and the trial tables. The selected tab is kept in the URL hash
+(for example `#energy`), so tabs can be linked directly. It runs in any browser with no install. Trials and predictions stay in the browser's local storage and can
 be downloaded as JSON or CSV. With GitHub Pages serving `/docs` from `main`, the page is at
 <https://megkhampton-afk.github.io/fred-dual-camera/>.
 

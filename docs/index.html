@@ -14,9 +14,19 @@ h2{font-size:16px;margin:0 0 10px;color:var(--acc)}
 h3{font-size:14px;margin:14px 0 6px}
 p{margin:4px 0 8px}
 .muted{color:var(--muted)}
-main{display:grid;gap:16px;padding:12px 24px 40px;grid-template-columns:minmax(330px,390px) 1fr}
-@media (max-width:1000px){main{grid-template-columns:minmax(0,1fr)}}
-@media (max-width:560px){main{padding:10px 8px 30px}header{padding:14px 12px 4px}.card{padding:12px 10px}}
+[hidden]{display:none!important}
+main{padding:0 0 40px}
+.panel{margin:12px 24px 0}
+.panel{display:grid;gap:16px;grid-template-columns:minmax(330px,390px) 1fr}
+.panel:focus-visible{outline-offset:6px}
+.tabbar{display:flex;flex-wrap:wrap;gap:6px;padding:10px 24px 0}
+.tabbar [role=tab]{border:1px solid #b9c0cc;border-radius:999px;background:#fff;color:var(--ink);padding:6px 13px;font-weight:500}
+.tabbar [role=tab]:hover{border-color:var(--acc)}
+.tabbar [role=tab][aria-selected=true]{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:650}
+.scroll{overflow-x:auto}
+.datastrip{margin:8px 24px 0;font-size:12.5px;color:var(--muted)}
+@media (max-width:1000px){.panel{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:560px){main{padding:0 0 30px}.panel{margin:10px 8px 0}header{padding:14px 12px 4px}.card{padding:12px 10px}.tabbar{padding:8px 8px 0;gap:5px}.tabbar [role=tab]{padding:5px 10px;font-size:13px}.datastrip{margin:8px 8px 0}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0;overflow-x:auto;position:relative}
 .span2{grid-column:1/-1}
 .ctl{display:grid;grid-template-columns:1fr 92px;gap:2px 8px;align-items:center;margin:6px 0}
@@ -68,28 +78,54 @@ details.tn summary{cursor:pointer;color:var(--muted);font-size:12px}
 </style>
 </head>
 <body>
-<a class="skip" href="#hack">Skip to the hack summary</a>
+<a class="skip" href="#hack" id="skipLink">Skip to the hack summary</a>
 <header>
   <h1>Can we predict fiber speed from glue-stick speed?</h1>
-  <div class="muted">Three models from the Group 1 FrED presentation: conservation of mass, gravity only, and the steady-flow energy balance. Station 1 is the solid stick before the heater. Station 2 is the cooled fiber after both fans. Defaults are the Dec 4 run values on slides 7 and 8.</div>
+  <div class="muted">Three models from the Group 1 FrED presentation (conservation of mass, gravity only, and the steady-flow energy balance), plus Model 1 corrected by past trials and the spool-speed planner built on it. Each has its own tab. Station 1 is the solid stick before the heater. Station 2 is the cooled fiber after both fans. Defaults are the Dec 4 run values on slides 7 and 8.</div>
 </header>
-<main>
+<main id="main">
+<div class="tabbar" role="tablist" aria-label="Models and data">
+  <button type="button" role="tab" id="tab-overview" aria-controls="panel-overview" data-tab="overview">Overview</button>
+  <button type="button" role="tab" id="tab-mass" aria-controls="panel-mass" data-tab="mass">Model 1: mass</button>
+  <button type="button" role="tab" id="tab-gravity" aria-controls="panel-gravity" data-tab="gravity">Model 2: gravity</button>
+  <button type="button" role="tab" id="tab-energy" aria-controls="panel-energy" data-tab="energy">Model 3: energy</button>
+  <button type="button" role="tab" id="tab-corrected" aria-controls="panel-corrected" data-tab="corrected">Model 1 &times; k: corrected</button>
+  <button type="button" role="tab" id="tab-planner" aria-controls="panel-planner" data-tab="planner">Spool planner (&eta;)</button>
+  <button type="button" role="tab" id="tab-data" aria-controls="panel-data" data-tab="data">Data and trials</button>
+</div>
+<p class="datastrip" id="dataStrip"></p>
+<div class="panel" role="tabpanel" id="panel-overview" aria-labelledby="tab-overview" tabindex="0">
 <section class="card span2 hack" id="hack" aria-labelledby="hackTitle" tabindex="-1">
   <h2 id="hackTitle">Hack summary: one number, before and after</h2>
   <p>In plain words: glue goes into FrED as a thick stick and comes out as a thin fiber. The same amount of glue must come out as goes in, so if we know how fast the stick moves and how thick both ends are, we can predict how fast the fiber moves. The page then uses that prediction in reverse to choose the spool speed for the fiber diameter we want.</p>
   <div id="hackBody"></div>
   <details><summary>How to use this page (keyboard and screen reader friendly)</summary>
     <ol>
-      <li>Every input has a number box and a slider. Type a value, or focus the slider and use the arrow keys.</li>
-      <li>Results on the right update right away. Each chart has a text description for screen readers.</li>
-      <li>Before a run, type the fiber diameter you want in <b>Decision: choose the spool speed</b> and click <b>Save plan</b>.</li>
-      <li>After the run, enter what you measured under <b>Trials</b>. The summary above then compares the plan with the result.</li>
-      <li>Use <b>Download all data</b> to share every trial so anyone can re-analyze it.</li>
+      <li>Each model has its own tab with its equations, inputs, predictions, chart and how it did against the saved trials. Focus the tab row and use the left and right arrow keys (or Home and End) to switch tabs.</li>
+      <li>Every input has a number box and a slider. Type a value, or focus the slider and use the arrow keys. Inputs shared by several models are listed on each tab with a link to where you set them.</li>
+      <li>Results update right away on every tab. Each chart has a text description for screen readers.</li>
+      <li>Before a run, type the fiber diameter you want on the <a href="#planner">Spool planner tab</a> and click <b>Save plan</b>.</li>
+      <li>After the run, enter what you measured or load the run CSVs on the <a href="#data">Data and trials tab</a>. Every model tab and this summary then compare the plan with the result.</li>
+      <li>Use <b>Download all data</b> on the Data and trials tab to share every trial so anyone can re-analyze it.</li>
     </ol>
   </details>
 </section>
-<section class="card" id="controls">
-  <h2>Inputs</h2>
+<section class="card span2" aria-labelledby="cmpTitle">
+  <h2 id="cmpTitle">All models side by side</h2>
+  <div id="ovBanner"></div>
+  <div class="metrics" id="metrics"></div>
+  <div id="chCompare" style="margin-top:12px;max-width:680px"></div>
+  <p class="note">Log scale, as on slide 8. The bar on Model 1 is &plusmn;1&sigma; from the measurement uncertainties. The diamond is the measured outlet speed. It appears only when the inputs match a run with a verified measurement.</p>
+  <h3>Against the measured data</h3>
+  <div id="cmpTable"></div>
+  <h3>Sensitivity at the current point</h3>
+  <div class="scroll" role="region" aria-label="Sensitivity table, all models" tabindex="0"><table id="sens"></table></div>
+</section>
+</div>
+
+<div class="panel" role="tabpanel" id="panel-mass" aria-labelledby="tab-mass" tabindex="0" hidden>
+<section class="card" aria-labelledby="massInTitle">
+  <h2 id="massInTitle">Model 1 inputs</h2>
   <fieldset><legend>Station 1: solid stick before the heater</legend>
     <div class="row">
       <label><input type="radio" name="v1src" value="measured"> Measured top-edge speed</label>
@@ -124,61 +160,135 @@ details.tn summary{cursor:pointer;color:var(--muted);font-size:12px}
     <div class="row"><label><input type="checkbox" id="equalDensity"> Equal density at both stations (&rho;<sub>1</sub> = &rho;<sub>2</sub>, as on slide 4)</label></div>
     <div id="c-mat"></div>
   </fieldset>
-  <fieldset><legend>Model 3: heat and work on the glue</legend><div id="c-en"></div><p class="note" id="wNote"></p></fieldset>
   <fieldset><legend>Measurement uncertainty (1&sigma;)</legend><div id="c-unc"></div>
     <p class="note">Defaults: &sigma;d<sub>1</sub> and &sigma;d<sub>2</sub> are the spread of the 30-second medians in the Dec 4 camera data. &sigma;v<sub>1</sub> is the rounding of the reported 0.010 mm/s. Replace them with your own repeat measurements.</p></fieldset>
+  <div class="row"><button id="reset">Reset to Dec 4 (slides)</button></div>
+</section>
+<section class="card" aria-labelledby="massTitle">
+  <h2 id="massTitle">Model 1: conservation of mass</h2>
+  <p class="muted">The glue that enters as stick must leave as fiber. Assumptions: steady flow, no glue lost or stored between the stations, round cross-sections, and a density ratio &rho;<sub>1</sub>/&rho;<sub>2</sub> set by the two temperatures (or 1 with equal density). It does not use the drop, heat or work.</p>
+  <div class="eq">v2 = v1&middot;(&rho;1/&rho;2)&middot;(d1/d2)&sup2;      from  &rho;1&middot;A1&middot;v1 = &rho;2&middot;A2&middot;v2,  A = &pi;d&sup2;/4
+&sigma;v2/v2 = &radic;[(&sigma;v1/v1)&sup2; + (2&sigma;d1/d1)&sup2; + (2&sigma;d2/d2)&sup2;]</div>
+  <div id="m1Banner"></div>
+  <h3>Predictions</h3>
+  <div class="metrics" id="m1Metrics"></div>
+  <h3>Prediction against fiber diameter</h3>
+  <div id="chD2" style="max-width:620px"></div>
+  <p class="note">Model 1 against fiber diameter d<sub>2</sub>. Dashed lines: &plusmn;1&sigma;. Diamond: measured v<sub>2</sub> at the measured d<sub>2</sub>. Because d<sub>2</sub> enters squared, a small diameter error moves v<sub>2</sub> a lot.</p>
+  <h3>Against saved trials</h3>
+  <div id="fit1"></div>
+  <h3>What would make Model 1 match the measurement?</h3>
+  <table id="match1"><tbody></tbody></table>
+  <h3>Sensitivity at the current point</h3>
+  <div class="scroll" role="region" aria-label="Sensitivity table, Model 1" tabindex="0"><table id="sens1"></table></div>
+</section>
+</div>
+
+<div class="panel" role="tabpanel" id="panel-gravity" aria-labelledby="tab-gravity" tabindex="0" hidden>
+<section class="card" aria-labelledby="gravInTitle">
+  <h2 id="gravInTitle">Model 2 inputs</h2>
+  <fieldset><legend>Drop between the stations</legend><div id="c-grav"></div></fieldset>
+  <p class="note" id="used2"></p>
+</section>
+<section class="card" aria-labelledby="gravTitle">
+  <h2 id="gravTitle">Model 2: gravity only</h2>
+  <p class="muted">The strand leaves station 1 at v<sub>1</sub> and falls freely through the drop &Delta;z. Assumptions: no pull from the spool, no air drag, no stretching resistance, and no mass balance, so it ignores both diameters.</p>
+  <div class="eq">v2 = &radic;(v1&sup2; + 2&middot;g&middot;&Delta;z),  g = 9.81 m/s&sup2;</div>
+  <h3>Predictions</h3>
+  <div class="metrics" id="m2Metrics"></div>
+  <h3>Prediction against the drop</h3>
+  <div id="chGrav" style="max-width:620px"></div>
+  <p class="note">Model 2 against the vertical drop &Delta;z. Black dot: current inputs. Orange dot: measured v<sub>2</sub> at the current drop, shown when the inputs match a verified run.</p>
+  <h3>Against saved trials</h3>
+  <div id="fit2"></div>
+  <h3>What would make Model 2 match the measurement?</h3>
+  <table id="match2"><tbody></tbody></table>
+  <h3>Sensitivity at the current point</h3>
+  <div class="scroll" role="region" aria-label="Sensitivity table, Model 2" tabindex="0"><table id="sens2"></table></div>
+</section>
+</div>
+
+<div class="panel" role="tabpanel" id="panel-energy" aria-labelledby="tab-energy" tabindex="0" hidden>
+<section class="card" aria-labelledby="enInTitle">
+  <h2 id="enInTitle">Model 3 inputs</h2>
+  <fieldset><legend>Heat and work on the glue</legend><div id="c-en"></div><p class="note" id="wNote"></p></fieldset>
+  <p class="note" id="used3"></p>
+</section>
+<section class="card" aria-labelledby="enTitle">
+  <h2 id="enTitle">Model 3: steady-flow energy balance</h2>
+  <p class="muted">All the energy the glue gains between the stations becomes kinetic energy of the fiber. Assumptions: steady flow, one inlet and one outlet, heat and shaft work spread over the mass flow ṁ, and an enthalpy change from a mean specific heat.</p>
+  <div class="eq">v2 = &radic;(v1&sup2; + 2&middot;[(Q&#775;net + W&#775;on)/m&#775; &minus; &Delta;h + g&middot;(z1 &minus; z2)])
+&Delta;h &asymp; c&#772;p&middot;(T2 &minus; T1),  m&#775; = &rho;1&middot;A1&middot;v1</div>
+  <h3>Predictions</h3>
+  <div class="metrics" id="m3Metrics"></div>
+  <h3>Energy terms</h3>
+  <div id="chEnergy" style="max-width:620px"></div>
+  <p class="note">Model 3 terms per kilogram of glue (log scale). Hollow markers are negative terms. The last marker is the kinetic energy the measured speed needs, v<sub>2</sub>&sup2;/2. Any term much larger than it pushes Model 3 far above the measurement.</p>
+  <h3>Against saved trials</h3>
+  <div id="fit3"></div>
+  <h3>What would make Model 3 match the measurement?</h3>
+  <table id="match3"><tbody></tbody></table>
+  <h3>Sensitivity at the current point</h3>
+  <div class="scroll" role="region" aria-label="Sensitivity table, Model 3" tabindex="0"><table id="sens3"></table></div>
+</section>
+</div>
+
+<div class="panel" role="tabpanel" id="panel-corrected" aria-labelledby="tab-corrected" tabindex="0" hidden>
+<section class="card" aria-labelledby="kInTitle">
+  <h2 id="kInTitle">Correction inputs</h2>
   <fieldset><legend>Empirical correction learned from trials</legend>
     <div id="c-k"></div>
     <div class="row"><button id="useFit">Use k fitted from trials</button><button id="useIdeal">Pure Model 1 (k = 1)</button></div>
     <p class="note" id="fitNote"></p>
   </fieldset>
-  <div class="row"><button id="reset">Reset to Dec 4 (slides)</button></div>
+  <p class="note" id="usedK"></p>
 </section>
-
-<section class="card">
-  <h2>Predicted outlet speed v<sub>2</sub></h2>
-  <div id="slideBanner"></div>
-  <div class="metrics" id="metrics"></div>
-  <div id="chCompare" style="margin-top:12px;max-width:680px"></div>
-  <p class="note">Log scale, as on slide 8. The bar on Model 1 is &plusmn;1&sigma; from the measurement uncertainties. The diamond is the measured outlet speed. It appears only when the inputs match a run with a verified measurement.</p>
-  <h3>Equations</h3>
-  <div class="eq">Model 1  mass:     &rho;1&middot;A1&middot;v1 = &rho;2&middot;A2&middot;v2,  A = &pi;d&sup2;/4   &rArr;  v2 = v1&middot;(&rho;1/&rho;2)&middot;(d1/d2)&sup2;
-           uncertainty: &sigma;v2/v2 = &radic;[(&sigma;v1/v1)&sup2; + (2&sigma;d1/d1)&sup2; + (2&sigma;d2/d2)&sup2;]
-Model 2  gravity:  v2 = &radic;(v1&sup2; + 2&middot;g&middot;&Delta;z),  g = 9.81 m/s&sup2;
-Model 3  energy:   v2 = &radic;(v1&sup2; + 2&middot;[(Q&#775;net + W&#775;on)/m&#775; &minus; &Delta;h + g&middot;(z1 &minus; z2)])
-                   &Delta;h &asymp; c&#772;p&middot;(T2 &minus; T1),  m&#775; = &rho;1&middot;A1&middot;v1
-Correction:        v2 &asymp; k(T_heater)&middot;Model 1,  k = k0 + kT&middot;(T_heater &minus; 95 &deg;C), fitted from trials</div>
-  <h3>What would make each model match the measurement?</h3>
-  <table id="match"><tbody></tbody></table>
-  <h3>Sensitivity at the current point</h3>
-  <table id="sens"><thead><tr><th>Change</th><th>Model 1</th><th>Model 2</th><th>Model 3</th></tr></thead><tbody></tbody></table>
+<section class="card" aria-labelledby="kTitle">
+  <h2 id="kTitle">Model 1 &times; k: corrected by past trials</h2>
+  <p class="muted">Model 1 times a factor k learned from trials, where k = measured v<sub>2</sub> / Model 1 for each trial. With the Dec 4 slide values, k = 7.8 / 6.04 &asymp; 1.29. Trials at two or more heater temperatures let k depend on the heater temperature. Each trial below is scored with k fitted from the <i>other</i> trials only.</p>
+  <div class="eq">v2 &asymp; k(T_heater)&middot;Model 1,  k = k0 + kT&middot;(T_heater &minus; 95 &deg;C), least-squares fit over trials</div>
+  <h3>Predictions</h3>
+  <div class="metrics" id="kMetrics"></div>
+  <h3>k against heater temperature</h3>
+  <div id="chK" style="max-width:620px"></div>
+  <p class="note">k = measured v<sub>2</sub> / Model 1 for each trial, against heater temperature. The line is the current correction. Trials at two or more heater temperatures are needed to learn the temperature effect.</p>
+  <h3>Against saved trials (leave one out)</h3>
+  <div id="fitK"></div>
 </section>
+</div>
 
-<section class="card span2" id="planner" aria-labelledby="planTitle">
-  <h2 id="planTitle">Decision: choose the spool speed for a target fiber diameter</h2>
-  <p class="muted">This runs the model in reverse. Model 1, corrected by k from past trials, gives the fiber speed that produces the target diameter. The ratio &eta; between measured fiber speed and spool surface speed in past trials turns that fiber speed into a spool RPM.</p>
+<div class="panel" role="tabpanel" id="panel-planner" aria-labelledby="tab-planner" tabindex="0" hidden>
+<section class="card" aria-labelledby="plInTitle">
+  <h2 id="plInTitle">Planner inputs</h2>
   <div class="row">
     <label for="pl-d">Target fiber diameter</label><input type="number" id="pl-d" step="0.001" min="0.05" style="width:90px"><span class="unit">mm</span>
+  </div>
+  <div class="row" style="margin-top:6px">
     <label for="pl-eta">&eta; = fiber speed / spool surface speed</label><input type="number" id="pl-eta" step="0.001" min="0.01" style="width:90px">
     <button id="pl-etaFit">Use &eta; from trials</button>
   </div>
   <div class="row" style="margin-top:4px"><label><input type="checkbox" id="pl-useFit"> Use k fitted from trials (recommended)</label></div>
+  <fieldset><legend>Spool</legend><div id="c-spool"></div></fieldset>
+  <p class="note" id="usedP"></p>
+</section>
+<section class="card" aria-labelledby="planTitle">
+  <h2 id="planTitle">Decision: choose the spool speed for a target fiber diameter</h2>
+  <p class="muted">This runs the model in reverse. Model 1, corrected by k from past trials, gives the fiber speed that produces the target diameter. The ratio &eta; between measured fiber speed and spool surface speed in past trials turns that fiber speed into a spool RPM. Assumption: &eta; stays the same at the new spool speed.</p>
+  <div class="eq">v2 needed = k&middot;Model 1(d2 = target)
+spool RPM = v2 needed / (&eta;&middot;&pi;&middot;D_spool / 60),  &eta; = measured v2 / spool surface speed</div>
   <div id="plOut" role="status" aria-live="polite"></div>
   <div class="row"><button id="pl-apply">Load this plan into the inputs</button><button class="primary" id="pl-save">Save plan as the prediction for the next trial</button><span class="note" id="plNote" role="status"></span></div>
+  <h3>Spool now</h3>
+  <div class="metrics" id="plMetrics"></div>
+  <h3>&eta; from saved trials</h3>
+  <div id="etaTable"></div>
 </section>
+</div>
 
-<section class="card span2">
-  <h2>Charts</h2>
-  <div class="charts">
-    <div><div id="chD2"></div><p class="note">Model 1 against fiber diameter d<sub>2</sub>. Dashed lines: &plusmn;1&sigma;. Diamond: measured v<sub>2</sub> at the measured d<sub>2</sub>. Because d<sub>2</sub> enters squared, a small diameter error moves v<sub>2</sub> a lot.</p></div>
-    <div><div id="chEnergy"></div><p class="note">Model 3 terms per kilogram of glue (log scale). Hollow markers are negative terms. The last marker is the kinetic energy the measured speed needs, v<sub>2</sub>&sup2;/2. Any term much larger than it pushes Model 3 far above the measurement.</p></div>
-    <div><div id="chK"></div><p class="note">k = measured v<sub>2</sub> / Model 1 for each trial, against heater temperature. The line is the fitted correction. Trials at two or more heater temperatures are needed to learn the temperature effect.</p></div>
-  </div>
-</section>
-
-<section class="card span2" id="trials">
-  <h2>Trials: test the models</h2>
-  <p class="muted">Before a trial, save a prediction (or a spool-speed plan above). After the trial, either set the inputs to the measured values and add them below, or load the CSV exports. Each new trial is paired with the most recent unused prediction, so the error is a true before-the-run test. The measured v<sub>2</sub> must come from an independent measurement (for example, tracking a fiber feature in the cellphone video at station 2).</p>
+<div class="panel" role="tabpanel" id="panel-data" aria-labelledby="tab-data" tabindex="0" hidden>
+<section class="card span2" id="trials" aria-labelledby="trialsTitle">
+  <h2 id="trialsTitle">Data and trials: test the models</h2>
+  <p class="muted">Before a trial, save a prediction (or a plan on the <a href="#planner">Spool planner tab</a>). After the trial, either set the inputs to the measured values and add them below, or load the CSV exports. Each new trial is paired with the most recent unused prediction, so the error is a true before-the-run test. The measured v<sub>2</sub> must come from an independent measurement (for example, tracking a fiber feature in the cellphone video at station 2). Every model tab updates when trials change.</p>
   <div class="row"><button class="primary" id="savePred">Save prediction for next trial</button></div>
   <h3>Add the current inputs as a trial</h3>
   <div class="row">
@@ -211,6 +321,7 @@ Correction:        v2 &asymp; k(T_heater)&middot;Model 1,  k = k0 + kT&middot;(T
   <h3>Saved predictions</h3>
   <div style="overflow-x:auto"><table id="predTable"><caption class="sr-only">Predictions saved before trials</caption><thead><tr><th scope="col">Saved</th><th scope="col">Heater &deg;C</th><th scope="col">v<sub>1</sub></th><th scope="col">d<sub>1</sub></th><th scope="col">d<sub>2</sub> (target)</th><th scope="col">Spool RPM</th><th scope="col">Model 1</th><th scope="col">Corrected</th><th scope="col">Model 2</th><th scope="col">Model 3</th><th scope="col">Checked by trial</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody></tbody></table></div>
 </section>
+</div>
 </main>
 
 <script id="model-core">
@@ -411,18 +522,20 @@ const CONTROLS = {
     ['slip', 'Slip between drive and stick', '%', 0, 50, 0.5]],
   'c-s2': [
     ['d2', 'Fiber diameter d2', 'mm', 0.1, 1.2, 0.001],
-    ['T2', 'Fiber surface temperature T2 (IR gun)', '°C', 10, 80, 0.5],
-    ['dz', 'Vertical drop Δz = z1 − z2', 'mm', 0, 600, 1],
-    ['spoolRpm', 'Spool speed (reference only)', 'RPM', 0, 65, 0.1],
-    ['Dspool', 'Spool diameter (reference only)', 'mm', 5, 60, 0.1]],
+    ['T2', 'Fiber surface temperature T2 (IR gun)', '°C', 10, 80, 0.5]],
+  'c-grav': [
+    ['dz', 'Vertical drop Δz = z1 − z2', 'mm', 0, 600, 1]],
+  'c-spool': [
+    ['spoolRpm', 'Spool speed now', 'RPM', 0, 65, 0.1],
+    ['Dspool', 'Spool diameter', 'mm', 5, 60, 0.1]],
   'c-mat': [
     ['rho', 'Solid density ρ (3M 3792: 950)', 'kg/m³', 800, 1200, 1],
     ['beta', 'Volumetric expansion coefficient β', '1/K', 0, 0.002, 0.00001],
-    ['Tref', 'Temperature where ρ applies', '°C', 15, 30, 0.5],
-    ['cp', 'Mean specific heat c̄p (assumed)', 'J/(kg·K)', 1000, 3500, 10]],
+    ['Tref', 'Temperature where ρ applies', '°C', 15, 30, 0.5]],
   'c-en': [
     ['W', 'Mechanical power on the glue Ẇon', 'W', 0, 2, 0.001],
-    ['Q', 'Net heat into the glue Q̇net', 'W', -2, 2, 0.001]],
+    ['Q', 'Net heat into the glue Q̇net', 'W', -2, 2, 0.001],
+    ['cp', 'Mean specific heat c̄p (assumed)', 'J/(kg·K)', 1000, 3500, 10]],
   'c-unc': [
     ['sv1', 'σ of v1', 'mm/s', 0, 0.01, 0.0001],
     ['sd1', 'σ of d1', 'mm', 0, 1, 0.01],
@@ -559,18 +672,25 @@ function update() {
   const m1 = M.model1(P), s1 = m1 * M.model1RelSigma(P), m2 = M.model2(P), m3 = M.model3(P), kc = M.corrected(P);
   const ver = verifiedMeasurement(P), vm = ver.v2;
   const zs = vm > 0 && s1 > 0 ? (vm - m1) / s1 : NaN;
-  document.getElementById('metrics').innerHTML = [
-    metric('Model 1: conservation of mass', m1, 'mm/s', `&plusmn; ${sig(s1, 2)} mm/s (1&sigma;)<br>${errTag(m1, vm)}`),
-    metric('Model 2: gravity only', m2, 'mm/s', errTag(m2, vm)),
-    metric('Model 3: energy balance', m3, 'mm/s', Number.isFinite(m3) ? errTag(m3, vm) : '<span class="bad">no real solution (energy terms sum below zero)</span>'),
-    metric('Measured v2', vm, 'mm/s', vm > 0
+  const mt = {
+    m1: metric('Model 1: conservation of mass', m1, 'mm/s', `&plusmn; ${sig(s1, 2)} mm/s (1&sigma;)<br>${errTag(m1, vm)}`),
+    m2: metric('Model 2: gravity only', m2, 'mm/s', errTag(m2, vm)),
+    m3: metric('Model 3: energy balance', m3, 'mm/s', Number.isFinite(m3) ? errTag(m3, vm) : '<span class="bad">no real solution (energy terms sum below zero)</span>'),
+    meas: metric('Measured v2', vm, 'mm/s', vm > 0
       ? `${esc(ver.trial.name)}${Number.isFinite(zs) ? `<br>${Math.abs(zs).toFixed(1)}&sigma; ${zs > 0 ? 'above' : 'below'} Model 1` : ''}`
       : `Not measured at these inputs${ver.nearest ? `<br>closest verified run: ${esc(ver.nearest.trial.name)} (differs in ${ver.nearest.mm.join(', ')})` : ''}`, vm > 0 ? 'meas' : ''),
-    metric('Model 1 × k (trial correction)', kc, 'mm/s', `k = ${fmt(M.k(P), 3)}${M.k(P) === 1 ? ' (no correction)' : ''}<br>${errTag(kc, vm)}`),
-    metric('Mass flow ṁ = ρ1·A1·v1', M.mdot(P) * 6e4, 'g/min', `${sig(M.mdot(P), 3)} kg/s`),
-    metric('Inlet speed v1 used', M.v1(P), 'mm/s', P.v1Source === 'rpm' ? 'from RPM × feed' : 'measured top edge'),
-    metric('Spool surface speed (reference)', M.spoolSpeed(P), 'mm/s', vm > 0 ? `${fmt(M.spoolSpeed(P) / vm, 2)}× the measured v2` : ''),
-  ].join('');
+    kc: metric('Model 1 × k (trial correction)', kc, 'mm/s', `k = ${fmt(M.k(P), 3)}${M.k(P) === 1 ? ' (no correction)' : ''}<br>${errTag(kc, vm)}`),
+    mdot: metric('Mass flow ṁ = ρ1·A1·v1', M.mdot(P) * 6e4, 'g/min', `${sig(M.mdot(P), 3)} kg/s`),
+    v1: metric('Inlet speed v1 used', M.v1(P), 'mm/s', P.v1Source === 'rpm' ? 'from RPM × feed' : 'measured top edge'),
+    spool: metric('Spool surface speed (reference)', M.spoolSpeed(P), 'mm/s', vm > 0 ? `${fmt(M.spoolSpeed(P) / vm, 2)}× the measured v2` : ''),
+  };
+  const put = (id, keys) => { document.getElementById(id).innerHTML = keys.map(k => mt[k]).join(''); };
+  put('metrics', ['m1', 'm2', 'm3', 'meas', 'kc', 'mdot', 'v1', 'spool']);
+  put('m1Metrics', ['m1', 'meas', 'mdot', 'v1']);
+  put('m2Metrics', ['m2', 'meas', 'v1']);
+  put('m3Metrics', ['m3', 'meas', 'mdot']);
+  put('kMetrics', ['kc', 'm1', 'meas']);
+  put('plMetrics', ['spool', 'meas']);
 
   const vr = M.v1Rpm(P);
   document.getElementById('v1Note').innerHTML = P.v1Source === 'rpm'
@@ -580,49 +700,135 @@ function update() {
   const keys = ['v1Source', 'v1', 'd1', 'd2', 'rho', 'equalDensity', ...(P.equalDensity ? [] : ['T1', 'T2', 'beta', 'Tref']),
     ...(P.v1Source === 'rpm' ? ['extRpm', 'Ddrive', 'gearRatio', 'reduction', 'microstep', 'slip'] : [])];
   const diff = keys.filter(k => P[k] !== DEC4[k]);
-  document.getElementById('slideBanner').innerHTML = Math.abs(m1 / M.model1(DEC4) - 1) > 0.005
-    ? `<div class="callout">Model 1 inputs differ from the slides (${diff.join(', ') || 'saved settings'}), so Model 1 will not show 6.04 mm/s. <button id="bannerReset">Reset to slides</button></div>`
+  const banner = Math.abs(m1 / M.model1(DEC4) - 1) > 0.005
+    ? `<div class="callout">Model 1 inputs differ from the slides (${diff.join(', ') || 'saved settings'}), so Model 1 will not show 6.04 mm/s. <button class="bannerReset">Reset to slides</button></div>`
     : '';
-  const br = document.getElementById('bannerReset');
-  if (br) br.onclick = () => { P = { ...DEC4 }; sync(); update(); };
+  ['ovBanner', 'm1Banner'].forEach(id => { document.getElementById(id).innerHTML = banner; });
+  document.querySelectorAll('.bannerReset').forEach(b => { b.onclick = () => { P = { ...DEC4 }; sync(); update(); }; });
   const w = 2 * Math.PI * P.extRpm / 60;
   document.getElementById('wNote').innerHTML = `Ẇon = ${sig(P.W, 3)} W corresponds to a motor torque of ${w > 0 ? sig(P.W / w, 3) : '—'} N·m at ${fmt(P.extRpm, 2)} RPM if all shaft power reaches the glue. The default 0.102 W is back-solved: with Q̇net = 0 and T1 = T2 it reproduces the slide-8 Model 3 value (about 480,000 mm/s).`;
 
-  const mt = M.match(P, vm);
-  document.querySelector('#match tbody').innerHTML = vm > 0 ? [
-    ['Model 1: fiber diameter d2', `${fmt(mt.d2, 3)} mm`, `measured ${fmt(P.d2, 3)} mm (${((mt.d2 / P.d2 - 1) * 100).toFixed(1)}%)`],
-    ['Model 1: inlet speed v1', `${sig(mt.v1, 3)} mm/s`, `used ${sig(M.v1(P), 3)} mm/s (${((mt.v1 / M.v1(P) - 1) * 100).toFixed(1)}%)`],
-    ['Model 1: correction factor k', fmt(mt.k, 3), mt.k > 1 ? 'k above 1 means more mass leaves than enters: v1 or d1 is low, or d2 is high' : 'k below 1 means mass is missing at the outlet'],
-    ['Model 2: vertical drop Δz', `${sig(mt.dz, 3)} mm`, `used ${fmt(P.dz, 0)} mm: free fall would need almost no drop`],
-    ['Model 3: power reaching the glue Ẇon', `${sig(mt.W, 3)} W`, mt.W < 0
+  const mm = M.match(P, vm);
+  const matchRows = (id, rows) => {
+    document.querySelector(`#${id} tbody`).innerHTML = vm > 0
+      ? rows.map(r => `<tr><td>${r[0]}</td><td><b>${r[1]}</b></td><td class="note">${r[2]}</td></tr>`).join('')
+      : '<tr><td class="muted">No verified measurement at these inputs. Match a saved trial (or add one with its measured v2) to back-solve.</td></tr>';
+  };
+  matchRows('match1', [
+    ['Fiber diameter d2', `${fmt(mm.d2, 3)} mm`, `measured ${fmt(P.d2, 3)} mm (${((mm.d2 / P.d2 - 1) * 100).toFixed(1)}%)`],
+    ['Inlet speed v1', `${sig(mm.v1, 3)} mm/s`, `used ${sig(M.v1(P), 3)} mm/s (${((mm.v1 / M.v1(P) - 1) * 100).toFixed(1)}%)`],
+    ['Correction factor k', fmt(mm.k, 3), mm.k > 1 ? 'k above 1 means more mass leaves than enters: v1 or d1 is low, or d2 is high' : 'k below 1 means mass is missing at the outlet']]);
+  matchRows('match2', [
+    ['Vertical drop Δz', `${sig(mm.dz, 3)} mm`, `used ${fmt(P.dz, 0)} mm: free fall would need almost no drop`]]);
+  matchRows('match3', [
+    ['Power reaching the glue Ẇon', `${sig(mm.W, 3)} W`, mm.W < 0
       ? `used ${sig(P.W, 3)} W. Negative: g·Δz alone already exceeds v2²/2, so the strand must lose energy on the way down (tension, drag, cooling)`
-      : `used ${sig(P.W, 3)} W (${sig(mt.W / P.W * 100, 3)}% of it)`],
-  ].map(r => `<tr><td>${r[0]}</td><td><b>${r[1]}</b></td><td class="note">${r[2]}</td></tr>`).join('')
-    : '<tr><td class="muted">No verified measurement at these inputs. Match a saved trial (or add one with its measured v2) to back-solve.</td></tr>';
+      : `used ${sig(P.W, 3)} W (${sig(mm.W / P.W * 100, 3)}% of it)`]]);
 
-  const rows = [
-    ['+10% inlet speed v1', { v1: P.v1 * 1.1, extRpm: P.extRpm * 1.1 }],
-    ['+0.1 mm stick diameter d1', { d1: P.d1 + 0.1 }],
-    ['+0.01 mm fiber diameter d2', { d2: P.d2 + 0.01 }],
-    ['+50 mm vertical drop Δz', { dz: P.dz + 50 }],
-    ['+10% mechanical power Ẇon', { W: P.W * 1.1 }],
-    ['+10 °C fiber temperature T2', { T2: P.T2 + 10 }],
-  ];
-  const pc = (a, b) => { const x = (a / b - 1) * 100; return !Number.isFinite(x) ? '—' : Math.abs(x) < 0.005 ? '<span class="muted">no change</span>' : `${x > 0 ? '+' : ''}${x.toFixed(2)}%`; };
-  document.querySelector('#sens tbody').innerHTML = rows.map(([label, ch]) => {
-    const q = { ...P, ...ch };
-    return `<tr><td>${label}</td><td>${pc(M.model1(q), m1)}</td><td>${pc(M.model2(q), m2)}</td><td>${pc(M.model3(q), m3)}</td></tr>`;
-  }).join('');
+  const c1 = ['Model 1', M.model1, m1], c2 = ['Model 2', M.model2, m2], c3 = ['Model 3', M.model3, m3];
+  sensTable('sens', [c1, c2, c3]); sensTable('sens1', [c1]); sensTable('sens2', [c2]); sensTable('sens3', [c3]);
 
   const fit = fitExcluding(null);
   document.getElementById('fitNote').innerHTML = fit
     ? `Fitted from ${fit.n} trial(s): k0 = ${fmt(fit.k0, 3)}, kT = ${fmt(fit.kT, 5)} /°C${fit.kT === 0 ? ' (all trials at one heater temperature, so no temperature effect yet)' : ''}.`
     : 'No trials with a measured v2 yet.';
+  fitTable('fit1', 'Model 1', t => M.model1(trialP(t)));
+  fitTable('fit2', 'Model 2', t => M.model2(trialP(t)));
+  fitTable('fit3', 'Model 3', t => M.model3(trialP(t)));
+  fitTable('fitK', 'Model 1 × k (other trials)', looPred);
+  renderCompare();
+  renderUsed('used2', ['v1']);
+  renderUsed('used3', ['v1', 'd1', 'rho', 'T1', 'T2', 'dz']);
+  renderUsed('usedK', ['v1', 'd1', 'd2', 'T1', 'T2']);
+  renderUsed('usedP', ['v1', 'd1', 'extRpm', 'Theater']);
   drawCharts(vm);
   renderTrials();
   renderPreds();
   renderPlan();
+  renderEta();
   renderHack();
+  renderStrip();
+}
+
+const SENS_ROWS = [
+  ['+10% inlet speed v1', p => ({ v1: p.v1 * 1.1, extRpm: p.extRpm * 1.1 })],
+  ['+0.1 mm stick diameter d1', p => ({ d1: p.d1 + 0.1 })],
+  ['+0.01 mm fiber diameter d2', p => ({ d2: p.d2 + 0.01 })],
+  ['+50 mm vertical drop Δz', p => ({ dz: p.dz + 50 })],
+  ['+10% mechanical power Ẇon', p => ({ W: p.W * 1.1 })],
+  ['+10 °C fiber temperature T2', p => ({ T2: p.T2 + 10 })],
+];
+function sensTable(id, cols) {
+  const pc = (a, b) => { const x = (a / b - 1) * 100; return !Number.isFinite(x) ? '—' : Math.abs(x) < 0.005 ? '<span class="muted">no change</span>' : `${x > 0 ? '+' : ''}${x.toFixed(2)}%`; };
+  document.getElementById(id).innerHTML = `<caption class="sr-only">Change in predicted v2 for a small change in each input</caption>
+    <thead><tr><th scope="col">Change</th>${cols.map(c => `<th scope="col">${c[0]}</th>`).join('')}</tr></thead><tbody>` +
+    SENS_ROWS.map(([label, ch]) => { const q = { ...P, ...ch(P) }; return `<tr><td>${label}</td>${cols.map(([, f, base]) => `<td>${pc(f(q), base)}</td>`).join('')}</tr>`; }).join('') + '</tbody>';
+}
+function looPred(t) {
+  const f = fitExcluding(t.id);
+  return f && t.v2meas > 0 ? M.model1(trialP(t)) * (f.k0 + f.kT * (t.Theater - M.K_TREF)) : NaN;
+}
+// Scrollable wrappers must be keyboard reachable so narrow screens can scroll them without a mouse.
+const scrollBox = (label, html) => `<div class="scroll" role="region" aria-label="${esc(label)}" tabindex="0">${html}</div>`;
+function maeText(errs) { return errs.length ? `${sig(mae(errs) * 100, 3)}%` : '—'; }
+const DATA_LINK = '<a href="#data">Data and trials tab</a>';
+function fitTable(id, label, predict) {
+  const all = allTrials(), tr = all.filter(t => t.v2meas > 0), errs = [];
+  const el = document.getElementById(id);
+  if (!tr.length) { el.innerHTML = `<p class="muted">No saved trial has a measured v<sub>2</sub> yet. Add one on the ${DATA_LINK}.</p>`; return; }
+  const body = tr.map(t => {
+    const v = predict(t);
+    if (Number.isFinite(v)) errs.push(v / t.v2meas - 1);
+    return `<tr><td>${esc(t.name)}</td><td>${fmt(t.Theater, 1)}</td><td>${fmt(t.v2meas, 2)}</td><td>${slideFmt(v)}</td><td>${Number.isFinite(v) ? errTag(v, t.v2meas) : '<span class="muted">needs another trial or no real solution</span>'}</td></tr>`;
+  }).join('');
+  const skipped = all.length - tr.length;
+  el.innerHTML = scrollBox(`${label} against saved trials`, `<table><caption class="sr-only">${label} against each saved trial with a measured v2</caption>
+    <thead><tr><th scope="col">Trial</th><th scope="col">Heater &deg;C</th><th scope="col">Measured v<sub>2</sub> mm/s</th><th scope="col">${label} mm/s</th><th scope="col">Error</th></tr></thead>
+    <tbody>${body}</tbody></table>`) + `
+    <p class="note">Mean absolute error: <b>${maeText(errs)}</b> over ${errs.length} trial(s).${skipped ? ` ${skipped} trial(s) without a measured v<sub>2</sub> are not shown.` : ''} Trials are managed on the ${DATA_LINK}.</p>`;
+}
+function renderCompare() {
+  const tr = allTrials().filter(t => t.v2meas > 0), el = document.getElementById('cmpTable');
+  if (!tr.length) { el.innerHTML = `<p class="muted">No saved trial has a measured v<sub>2</sub> yet. Add one on the ${DATA_LINK}.</p>`; return; }
+  const cols = [['Model 1', t => M.model1(trialP(t))], ['Model 2', t => M.model2(trialP(t))], ['Model 3', t => M.model3(trialP(t))], ['Model 1 × k (other trials)', looPred]];
+  const errs = cols.map(() => []);
+  const body = tr.map(t => `<tr><td>${esc(t.name)}</td><td>${fmt(t.v2meas, 2)}</td>${cols.map(([, f], i) => {
+    const v = f(t);
+    if (Number.isFinite(v)) errs[i].push(v / t.v2meas - 1);
+    return `<td>${slideFmt(v)}<br>${errTag(v, t.v2meas)}</td>`;
+  }).join('')}</tr>`).join('');
+  el.innerHTML = scrollBox('All models against saved trials', `<table><caption class="sr-only">Every model against each saved trial with a measured v2, in mm/s</caption>
+    <thead><tr><th scope="col">Trial</th><th scope="col">Measured v<sub>2</sub></th>${cols.map(c => `<th scope="col">${c[0]}</th>`).join('')}</tr></thead>
+    <tbody>${body}<tr><th scope="row">Mean absolute error</th><td>${tr.length} trial(s)</td>${errs.map(e => `<td><b>${maeText(e)}</b></td>`).join('')}</tr></tbody></table>`) + `
+    <p class="note">Speeds in mm/s. The corrected column uses k fitted from the other trials only, so it needs at least two trials with a measured v<sub>2</sub>.</p>`;
+}
+const SHARED = {
+  v1: ['v<sub>1</sub>', 'mm/s', 'mass', p => M.v1(p)], d1: ['d<sub>1</sub>', 'mm', 'mass', p => p.d1], d2: ['d<sub>2</sub>', 'mm', 'mass', p => p.d2],
+  T1: ['T<sub>1</sub>', '°C', 'mass', p => p.T1], T2: ['T<sub>2</sub>', '°C', 'mass', p => p.T2], rho: ['&rho;', 'kg/m³', 'mass', p => p.rho],
+  extRpm: ['extruder', 'RPM', 'mass', p => p.extRpm], dz: ['&Delta;z', 'mm', 'gravity', p => p.dz],
+  Theater: ['heater', '°C', 'corrected', p => p.Theater], k: ['k', '', 'corrected', p => M.k(p)],
+};
+const TAB_NAMES = { mass: 'Model 1 tab', gravity: 'Model 2 tab', corrected: 'Model 1 × k tab' };
+function renderUsed(id, keys) {
+  const groups = {};
+  keys.forEach(k => { const [lab, unit, home, get] = SHARED[k]; (groups[home] ||= []).push(`${lab} = ${sig(get(P), 4)}${unit ? ' ' + unit : ''}`); });
+  document.getElementById(id).innerHTML = 'Also uses inputs set on other tabs. ' + Object.entries(groups)
+    .map(([home, items]) => `From the <a href="#${home}">${TAB_NAMES[home]}</a>: ${items.join(', ')}.`).join(' ');
+}
+function renderEta() {
+  const el = document.getElementById('etaTable');
+  const tr = allTrials().filter(t => t.v2meas > 0 && t.spoolRpm > 0);
+  if (!tr.length) { el.innerHTML = `<p class="muted">No trial has both a measured v<sub>2</sub> and a spool RPM. Add one on the ${DATA_LINK}.</p>`; return; }
+  const e = etaFromTrials();
+  el.innerHTML = scrollBox('Spool ratio eta for each trial', `<table><caption class="sr-only">Ratio of measured fiber speed to spool surface speed for each trial</caption>
+    <thead><tr><th scope="col">Trial</th><th scope="col">Spool RPM</th><th scope="col">Spool diameter mm</th><th scope="col">Spool surface speed mm/s</th><th scope="col">Measured v<sub>2</sub> mm/s</th><th scope="col">&eta;</th></tr></thead>
+    <tbody>${tr.map(t => { const D = t.Dspool ?? P.Dspool, s = M.spoolSpeed({ ...P, spoolRpm: t.spoolRpm, Dspool: D });
+      return `<tr><td>${esc(t.name)}</td><td>${fmt(t.spoolRpm, 1)}</td><td>${fmt(D, 1)}</td><td>${fmt(s, 2)}</td><td>${fmt(t.v2meas, 2)}</td><td>${fmt(t.v2meas / s, 3)}</td></tr>`; }).join('')}</tbody></table>`) + `
+    <p class="note">Median &eta; over ${tr.length} trial(s): <b>${fmt(e, 3)}</b>. The planner is using &eta; = ${fmt(P.eta, 3)}.</p>`;
+}
+function renderStrip() {
+  const withV2 = allTrials().filter(t => t.v2meas > 0).length;
+  document.getElementById('dataStrip').innerHTML = `Data: ${allTrials().length} trial(s) (${BAKED_TRIALS.length} built in, ${userTrials.length} yours, ${withV2} with a measured v<sub>2</sub>) and ${preds.length} saved prediction(s). Upload, analyze and export on the ${DATA_LINK}.`;
 }
 
 // ---- SVG charts -----------------------------------------------------------
@@ -720,6 +926,14 @@ function drawCharts(vm) {
     points: vm > 0 ? [[P.d2, vm, 'Measured v2']] : [],
     marker: [P.d2, M.model1(P)],
     desc: `Model 1 falls with the square of d2: ${slideFmt(M.model1({ ...P, d2: d2s[0] }))} mm/s at ${sig(d2s[0], 3)} mm down to ${slideFmt(M.model1({ ...P, d2: d2s[d2s.length - 1] }))} mm/s at ${sig(d2s[d2s.length - 1], 3)} mm. Current point: ${slideFmt(M.model1(P))} mm/s at ${sig(P.d2, 3)} mm.${vm > 0 ? ` Measured: ${slideFmt(vm)} mm/s.` : ''}` });
+
+  const dzs = range(0, Math.max(600, P.dz * 1.5), 61);
+  chart(document.getElementById('chGrav'), {
+    xLabel: 'Vertical drop Δz (mm)', yLabel: 'v2 (mm/s)',
+    series: [{ color: '#111827', data: dzs.map(z => [z, M.model2({ ...P, dz: z })]) }],
+    points: vm > 0 ? [[P.dz, vm, 'Measured v2']] : [],
+    marker: [P.dz, M.model2(P)],
+    desc: `Model 2 rises with the square root of the drop: ${slideFmt(M.model2({ ...P, dz: 0 }))} mm/s at 0 mm up to ${slideFmt(M.model2({ ...P, dz: dzs[dzs.length - 1] }))} mm/s at ${fmt(dzs[dzs.length - 1], 0)} mm. Current point: ${slideFmt(M.model2(P))} mm/s at ${fmt(P.dz, 0)} mm.${vm > 0 ? ` Measured: ${slideFmt(vm)} mm/s.` : ''}` });
 
   const tr = allTrials().filter(t => Number.isFinite(trialK(t)) && Number.isFinite(t.Theater));
   const Ts = range(65, 150, 40);
@@ -973,7 +1187,7 @@ document.getElementById('pl-save').onclick = () => {
   preds.push({ id: 'p' + Date.now(), kind: 'plan', saved: Date.now(), Theater: P.Theater, v1: M.v1(P), d1: P.d1, d2: P.dTarget, dTarget: P.dTarget,
     spoolRpm: Math.round(p.rpm * 10) / 10, extRpm: P.extRpm, k: p.k, m1: M.model1(p.q), corr: p.v2need, m2: M.model2(p.q), m3: M.model3(p.q) });
   save(LS_PREDS, preds); update();
-  document.getElementById('plNote').textContent = `Plan saved: run the spool at ${fmt(p.rpm, 1)} RPM, then add the trial below.`;
+  document.getElementById('plNote').textContent = `Plan saved: run the spool at ${fmt(p.rpm, 1)} RPM, then add the trial on the Data and trials tab.`;
 };
 document.getElementById('expJson').onclick = () => {
   download(`fred_fiber_speed_data_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({
@@ -1007,6 +1221,33 @@ document.getElementById('impJson').addEventListener('change', e => {
   fr.readAsText(file);
 });
 update();
+const TABS = [...document.querySelectorAll('[role=tab]')];
+const LS_TAB = 'fred3-tab';
+const tabName = h => TABS.some(t => t.dataset.tab === h) ? h : null;
+function selectTab(name, { focusTab = false, focusPanel = false } = {}) {
+  const tab = TABS.find(t => t.dataset.tab === name) || TABS[0];
+  TABS.forEach(t => {
+    const on = t === tab;
+    t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1;
+    document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+  });
+  if (location.hash !== '#' + tab.dataset.tab) { try { history.replaceState(null, '', '#' + tab.dataset.tab); } catch {} }
+  try { localStorage.setItem(LS_TAB, tab.dataset.tab); } catch {}
+  if (focusTab) tab.focus();
+  if (focusPanel) document.getElementById(tab.getAttribute('aria-controls')).focus();
+}
+TABS.forEach((t, i) => {
+  t.addEventListener('click', () => selectTab(t.dataset.tab));
+  t.addEventListener('keydown', e => {
+    const n = TABS.length, j = { ArrowRight: i + 1, ArrowLeft: i - 1 + n, Home: 0, End: n - 1 }[e.key];
+    if (j === undefined) return;
+    e.preventDefault(); selectTab(TABS[j % n].dataset.tab, { focusTab: true });
+  });
+});
+// In-page links such as href="#data" switch tabs through the hash.
+window.addEventListener('hashchange', () => { const h = tabName(location.hash.slice(1)); if (h) selectTab(h, { focusPanel: true }); });
+document.getElementById('skipLink').addEventListener('click', e => { e.preventDefault(); selectTab('overview'); document.getElementById('hack').focus(); });
+selectTab(tabName(location.hash.slice(1)) || tabName((() => { try { return localStorage.getItem(LS_TAB); } catch { return null; } })()) || 'overview');
 </script>
 </body>
 </html>
